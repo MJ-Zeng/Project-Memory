@@ -40,8 +40,8 @@ import platform
 import re
 import secrets
 import shlex
+import signal
 import subprocess
-import sys
 import tarfile
 import tempfile
 import time
@@ -49,7 +49,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import authority, trusted_exec
-from .common import PMError, validate_identifier
+from .common import PMError, ensure_inside_repo, git_sha, validate_identifier
+from .timing import make_timing, normalize_change_start, parse_iso_utc
 
 RECEIPT_SCHEMA = '1.1'
 SNAPSHOT_SCHEMA = '1.1'
@@ -60,6 +61,14 @@ META_ROOT = '.project-memory'
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def _commit_change_start(repo: Path, commit: str) -> datetime:
+    result = subprocess.run(['git', '-C', str(repo), 'show', '-s', '--format=%cI', commit],
+                            capture_output=True, text=True, encoding='utf-8', errors='replace')
+    if result.returncode != 0 or not result.stdout.strip():
+        raise PMError(f'无法读取提交 {commit} 的 committer timestamp')
+    return parse_iso_utc(result.stdout.strip(), '提交时间')
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -186,8 +195,13 @@ def resolve_commit(repo: Path, sha: str | None = None) -> tuple[str, str]:
     try:
         commit = _git(repo, 'rev-parse', '--verify', f'{value}^{{commit}}')
         tree = _git(repo, 'rev-parse', '--verify', f'{commit}^{{tree}}')
-    except PMError:
-        raise PMError(f'提交不存在：{value}')
+    except PMError as exc:
+        if value == 'HEAD':
+            try:
+                git_sha(repo)
+            except PMError as head_error:
+                raise head_error from exc
+        raise PMError(f'提交不存在：{value}') from exc
     return commit, tree
 
 
@@ -229,12 +243,20 @@ def create_snapshot(repo: Path, commit_sha: str) -> dict:
     """Export a commit into .project-memory/snapshots/<id>/tree (immutable copy)."""
     commit, tree = resolve_commit(repo, commit_sha)
     snapshot_id = 'SNP-' + _sha256_bytes(f'{commit}\x1f{tree}'.encode('utf-8'))[:16]
-    base = _meta(repo, 'snapshots') / snapshot_id
+    snapshot_root = _meta(repo, 'snapshots')
+    ensure_inside_repo(repo, snapshot_root, '快照目录')
+    base = snapshot_root / snapshot_id
     tree_dir = base / 'tree'
     manifest_path = base / 'manifest.json'
+    for path, label in ((base, '快照目录'), (tree_dir, '快照树目录'),
+                        (manifest_path, '快照清单')):
+        ensure_inside_repo(repo, path, label)
     if (base.parent.is_symlink() or base.is_symlink() or tree_dir.is_symlink()
             or manifest_path.is_symlink()):
         raise PMError(f'快照目录或清单是符号链接，拒绝使用：{snapshot_id}')
+    for path in (manifest_path, base / 'commit.tar'):
+        if path.exists() and path.stat().st_nlink != 1:
+            raise PMError(f'快照输出存在多个硬链接，拒绝覆盖：{path.name}')
     if tree_dir.is_dir() and manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
         try:
@@ -246,7 +268,7 @@ def create_snapshot(repo: Path, commit_sha: str) -> dict:
         raise PMError(f'快照内容与清单不一致，拒绝复用：{snapshot_id}')
     base.mkdir(parents=True, exist_ok=True)
     archive = base / 'commit.tar'
-    _git(repo, 'archive', f'--format=tar', f'--output={archive.as_posix()}', commit)
+    _git(repo, 'archive', '--format=tar', f'--output={archive.as_posix()}', commit)
     staging = Path(tempfile.mkdtemp(prefix=f'{snapshot_id}-', dir=str(base)))
     try:
         try:
@@ -713,7 +735,8 @@ def _local_env(tree_dir: Path, extra_env: dict | None) -> dict:
 def run_command(repo: Path, command, commit_sha: str | None = None, *,
                 executed_by: str = 'unknown-agent', timeout: int = 900,
                 extra_env: dict | None = None, mode: str = 'local',
-                wsl_distro: str | None = None, subject: str | None = None) -> dict:
+                wsl_distro: str | None = None, subject: str | None = None,
+                changed_at: str | None = None) -> dict:
     """Execute a command inside a fresh commit snapshot and persist a receipt.
 
     ``mode='trusted'`` requires a working WSL2 namespace sandbox and never falls
@@ -745,7 +768,18 @@ def run_command(repo: Path, command, commit_sha: str | None = None, *,
         available, reason = trusted_exec.wsl_available(wsl_distro)
         if not available:
             raise PMError(f'可信执行不可用（fail-closed，不回退普通子进程）：{reason}')
+    for name, label in (('snapshots', '快照目录'), ('logs', '日志目录'), ('receipts', '收据目录')):
+        ensure_inside_repo(repo, _meta(repo, name), label)
     commit, tree = resolve_commit(repo, commit_sha)
+    now = datetime.now(timezone.utc)
+    if changed_at is None:
+        change_started = _commit_change_start(repo, commit)
+        change_time_source = 'commit'
+        if change_started > now:
+            raise PMError('提交的 committer timestamp 晚于当前时间；请用 --changed-at 明确改动起点')
+    else:
+        change_started = normalize_change_start(changed_at, now)
+        change_time_source = 'explicit'
     identity = repo_identity(repo)
     snapshot = create_snapshot(repo, commit)
     tree_dir = _meta(repo, 'snapshots') / snapshot['snapshot_id'] / 'tree'
@@ -759,6 +793,7 @@ def run_command(repo: Path, command, commit_sha: str | None = None, *,
     started = _now()
     attestation = None
     attestation_path = None
+    command_timer = time.perf_counter()
     if mode == 'trusted':
         trusted = trusted_exec.run_trusted(
             repo, tree_dir, receipt_id, command_text, timeout=timeout,
@@ -769,16 +804,39 @@ def run_command(repo: Path, command, commit_sha: str | None = None, *,
     else:
         env = _local_env(tree_dir, extra_env)
         try:
-            result = subprocess.run(argv, cwd=str(tree_dir), env=env, shell=shell,
-                                    capture_output=True, text=True, encoding='utf-8',
-                                    errors='replace', timeout=timeout)
-            stdout, stderr, exit_code = result.stdout or '', result.stderr or '', result.returncode
-        except subprocess.TimeoutExpired as exc:
-            stdout = (exc.stdout or '') if isinstance(exc.stdout, str) else ''
-            stderr = (exc.stderr or '') if isinstance(exc.stderr, str) else ''
-            stderr += f'\n[timeout after {timeout}s]'
-            exit_code = 124
-    finished = _now()
+            popen_options = {}
+            if os.name == 'nt':
+                popen_options['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                popen_options['start_new_session'] = True
+            process = subprocess.Popen(argv, cwd=str(tree_dir), env=env, shell=shell,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       text=True, encoding='utf-8', errors='replace',
+                                       **popen_options)
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                if os.name == 'nt':
+                    subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                                   capture_output=True)
+                else:
+                    os.killpg(process.pid, signal.SIGKILL)
+                try:
+                    stdout, stderr = process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    stdout, stderr = process.communicate()
+                stdout = stdout or (exc.output if isinstance(exc.output, str) else '')
+                stderr = stderr or (exc.stderr if isinstance(exc.stderr, str) else '')
+                stderr += f'\n[timeout after {timeout}s]'
+                exit_code = 124
+            else:
+                stdout, stderr, exit_code = stdout or '', stderr or '', process.returncode
+        except OSError as exc:
+            raise PMError(f'无法执行命令：{exc}') from exc
+    command_duration = time.perf_counter() - command_timer
+    finished_clock = datetime.now(timezone.utc)
+    finished = finished_clock.isoformat(timespec='seconds')
     log_path = log_dir / f'{receipt_id}.log'
     cwd_label = f'{tree_dir} (local, no isolation)' if mode == 'local' else '/opt/root (wsl2 namespace)'
     body = (f'$ {command_text}\n[cwd={cwd_label}]\n'
@@ -825,6 +883,7 @@ def run_command(repo: Path, command, commit_sha: str | None = None, *,
         'log_path': log_rel, 'log_sha256': _sha256_file(log_path),
         'log_bytes': log_path.stat().st_size,
         'started_at': started, 'finished_at': finished,
+        'timing': make_timing(change_started, change_time_source, finished_clock, command_duration),
         'executed_by': executed_by, 'subject': str(subject or ''),
         'executor': {'name': 'project-memory', 'mode': mode,
                      'python': platform.python_version(), 'platform': platform.platform()},

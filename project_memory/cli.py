@@ -10,6 +10,10 @@ from .knowledge import create_adr, create_document, audit, load_config, load_ref
 from .graph import build_graph, lexical_search, semantic_search
 from .workflows import context, handoff, finish
 from .execution import run_command
+from .timing import timing_markdown, timing_report
+from .agent_contract import compact_payload
+from .experience import doctor_markdown, doctor_report, status_markdown, status_report
+from .mcp_server import serve as serve_mcp
 from .coordination import (create_goal, goal_list, goal_show, evaluate_goal, add_goal_evidence,
                            transition_goal, start_run, checkpoint_run, resume_run, finish_run,
                            run_show, iter_runs, verify_run, defect_list, defect_show,
@@ -25,6 +29,12 @@ def repo_path(repo: Path, value: Path | None) -> Path | None:
     if value is None or value.is_absolute():
         return value
     return repo / value
+
+
+class _ParserError(Exception):
+    def __init__(self, message: str, parser):
+        super().__init__(message)
+        self.parser = parser
 
 
 class _Parser(argparse.ArgumentParser):
@@ -53,8 +63,7 @@ class _Parser(argparse.ArgumentParser):
             ('ambiguous option: ', '参数有歧义：'),
         ):
             message = message.replace(english, chinese)
-        self.print_usage(sys.stderr)
-        self.exit(2, f'{self.prog}：错误：{message}\n')
+        raise _ParserError(message, self)
 
 
 def _add_roots(s):
@@ -76,6 +85,9 @@ def parser():
     p = _Parser(prog='project-memory', description='面向仓库、多 Agent 共用的项目记忆工具')
     p.add_argument('--version', action='version', version=f'project-memory {__version__}',
                    help='显示版本并退出；版本只有一个来源 project_memory.__version__')
+    p.add_argument('--response-profile', choices=['full', 'compact'], default='full',
+                   help='Agent JSON 输出档位；compact 会有损截断长列表和长字符串')
+    p.add_argument('--json-errors', action='store_true', help='把参数错误和 PMError 以 JSON 写到 stderr，便于自动化恢复')
     sub = p.add_subparsers(dest='command', required=True)
 
     def base(name, desc):
@@ -85,12 +97,20 @@ def parser():
 
     s = base('init', '初始化，不覆盖已有文件')
     s.add_argument('--install', choices=['agents', 'claude', 'both', 'none'], default='agents', help='安装 Skill 的位置：agents、claude、both 或 none')
-    s.add_argument('--docs-root', default='docs', help='规范文档根目录；已有 doc/ 或 doc/new_doc 时优先使用')
+    s.add_argument('--docs-root', default='docs', help='规范文档根目录；已有 doc/ 时必须显式传入 --docs-root')
     s.add_argument('--mirror-root', action='append', help='写入配置的只读镜像根目录')
     s.add_argument('--legacy-root', action='append', help='写入配置的历史材料根目录')
     s.add_argument('--profile', choices=['full', 'overlay'], default='full', help='overlay 不生成 GitHub 文件，也不生成 INDEX、CURRENT_STATE 和架构模板')
     s = base('sync-tooling', '刷新仓库内 vendored 工具；默认只预览')
     s.add_argument('--write', action='store_true', help='实际写入；不删除 extra 文件，也不覆盖已安装的 Skill 副本')
+    s = base('status', '一屏汇总当前状态、阻塞、下一步与验证耗时')
+    s.add_argument('--format', choices=['markdown', 'json'], default='markdown', help='输出格式；默认 Markdown，适合人类阅读')
+    s.add_argument('--limit', type=int, default=5, help='每类风险、目标和记录的最大条数')
+    s.add_argument('--output', type=Path, help='同时写入指定文件；不影响 stdout 输出')
+    s = base('doctor', '检查安装、配置、入口文档和仓库内工具副本')
+    s.add_argument('--format', choices=['markdown', 'json'], default='markdown', help='输出格式；默认 Markdown，适合人类阅读')
+    s.add_argument('--output', type=Path, help='同时写入指定文件；不影响 stdout 输出')
+    s = base('mcp', '启动只读 MCP stdio 服务：状态、词法检索、验证耗时')
     s = base('start', '生成任务上下文包')
     s.add_argument('--issue', type=int)
     s.add_argument('--issue-file', type=Path)
@@ -364,7 +384,15 @@ def parser():
                    help='显式允许在宿主上以普通子进程执行（无 OS 隔离）；收据标记 local_untrusted')
     s.add_argument('--wsl-distro', help='指定 WSL2 发行版；默认使用系统默认发行版')
     s.add_argument('--subject', help='可选：被验证对象标识（写入收据）')
+    s.add_argument('--changed-at', help='可选：显式改动开始时间（ISO 8601，带时区）；默认用提交 committer timestamp')
     s.add_argument('--output', type=Path)
+
+    s = base('timing', '统计执行收据中的改动到验证耗时')
+    g = s.add_subparsers(dest='timing_command', required=True)
+    c = _leaf(g, 'report', '汇总改动到验证耗时与命令执行时长')
+    c.add_argument('--format', choices=['json', 'markdown'], default='json')
+    c.add_argument('--limit', type=int, default=100, help='JSON records / Markdown 最近记录的最大条数')
+    c.add_argument('--output', type=Path)
 
     s = base('defect', '缺陷记录与修复状态')
     g = s.add_subparsers(dest='defect_command', required=True)
@@ -410,23 +438,31 @@ def load_task(args):
             raise PMError('任务文件必须是 JSON 对象')
         if getattr(args, 'issue', None) and obj.get('number') != args.issue:
             raise PMError('Issue 编号与 --task-file 中的 number 不一致')
-        obj.setdefault('_provenance', 'local_task_file')
+        obj['_provenance'] = 'local_task_file'
         return obj
     if getattr(args, 'issue_file', None):
         obj = safe_json(args.issue_file)
+        if not isinstance(obj, dict):
+            raise PMError('Issue 文件必须是 JSON 对象')
         if getattr(args, 'issue', None) and obj.get('number') != args.issue:
             raise PMError('Issue 编号与 --issue-file 中的 number 不一致')
+        obj['_provenance'] = 'local_issue_file'
         return obj
     if not getattr(args, 'issue', None) or not args.slug:
-        raise PMError('请提供 --task-file、--issue-file，或同时提供 --issue 与 --slug')
+        raise PMError('请提供 --task-file、--issue-file，或同时提供 --issue 与 --slug',
+                      code='TASK_SOURCE_REQUIRED',
+                      next_command='离线使用 --task-file；在线查询同时提供 --issue 与 --slug')
     return GitHubReader(args.slug).issue(args.issue)
 
 
 def load_pr(args):
     if args.pr_file:
         obj = safe_json(args.pr_file)
+        if not isinstance(obj, dict):
+            raise PMError('PR 文件必须是 JSON 对象')
         if args.pr is not None and obj.get('number') != args.pr:
             raise PMError('PR 编号与 --pr-file 中的 number 不一致')
+        obj['_provenance'] = 'local_pr_file'
         return obj
     if args.pr:
         if not args.slug:
@@ -435,7 +471,12 @@ def load_pr(args):
     return None
 
 
+_RESPONSE_PROFILE = 'full'
+
+
 def emit(obj, output: Path | None = None):
+    if _RESPONSE_PROFILE == 'compact':
+        obj = compact_payload(obj)
     s = json_text(obj)
     if output:
         atomic_replace(output, s)
@@ -443,14 +484,37 @@ def emit(obj, output: Path | None = None):
 
 
 def run(args):
+    global _RESPONSE_PROFILE
+    _RESPONSE_PROFILE = getattr(args, 'response_profile', 'full')
     repo = require_repo(args.repo)
     if args.command == 'init':
         emit(init(repo, args.install, args.docs_root, args.profile, args.mirror_root, args.legacy_root))
     elif args.command == 'sync-tooling':
         emit(sync_tooling(repo, args.write))
+    elif args.command == 'status':
+        report = status_report(repo, limit=args.limit)
+        if args.format == 'markdown':
+            text = status_markdown(report)
+            if args.output:
+                atomic_replace(args.output, text)
+            print(text, end='' if text.endswith('\n') else '\n')
+        else:
+            emit(report, args.output)
+    elif args.command == 'doctor':
+        report = doctor_report(repo)
+        if args.format == 'markdown':
+            text = doctor_markdown(report)
+            if args.output:
+                atomic_replace(args.output, text)
+            print(text, end='' if text.endswith('\n') else '\n')
+        else:
+            emit(report, args.output)
+    elif args.command == 'mcp':
+        return serve_mcp(repo)
     elif args.command == 'start':
         if args.top_k < 1 or args.top_k > 50:
-            raise PMError('top-k 必须在 1 到 50 之间')
+            raise PMError('top-k 必须在 1 到 50 之间', code='INVALID_TOP_K',
+                          next_command='把 --top-k 设为 1 到 50 之间的整数')
         emit(context(repo, load_task(args), args.top_k, _config(args, repo)), args.output)
     elif args.command == 'handoff':
         emit(handoff(repo, args.task, args.agent, args.run_id, args.completed, args.remaining, args.blocker, args.evidence, args.base_sha, args.store))
@@ -501,11 +565,14 @@ def run(args):
         emit(build_graph(repo, _config(args, repo)), output)
     elif args.command == 'search':
         if args.top_k < 1 or args.top_k > 50:
-            raise PMError('top-k 必须在 1 到 50 之间')
+            raise PMError('top-k 必须在 1 到 50 之间', code='INVALID_TOP_K',
+                          next_command='把 --top-k 设为 1 到 50 之间的整数')
         g = build_graph(repo, _config(args, repo))
         if args.backend == 'semantic':
             if not args.model:
-                raise PMError('--backend semantic 需要通过 --model 指定已存在的本地模型目录')
+                raise PMError('--backend semantic 需要通过 --model 指定已存在的本地模型目录',
+                              code='SEMANTIC_MODEL_REQUIRED',
+                              next_command='提供本地 --model 目录，或改用 --backend lexical')
             results = semantic_search(g, args.query, args.model, args.top_k, args.include_archived, args.include_mirror)
         else:
             results = lexical_search(g, args.query, args.top_k, args.include_archived, args.include_mirror)
@@ -594,7 +661,9 @@ def run(args):
             tests = []
             if args.test_command or args.test_exit is not None or args.test_log:
                 if not args.test_command or args.test_exit is None:
-                    raise PMError('--test-command 与 --test-exit 必须同时提供')
+                    raise PMError('--test-command 与 --test-exit 必须同时提供',
+                                  code='INCOMPLETE_TEST_EVIDENCE',
+                                  next_command='同时提供命令与退出码，或使用 --tests-file')
                 tests.append({'command': args.test_command, 'exit_code': args.test_exit,
                               'log': args.test_log or ''})
             if args.tests_file:
@@ -644,7 +713,8 @@ def run(args):
         try:
             result = run_command(repo, args.exec_command, args.commit, executed_by=args.agent,
                                  timeout=args.timeout, mode=mode,
-                                 wsl_distro=args.wsl_distro, subject=args.subject)
+                                 wsl_distro=args.wsl_distro, subject=args.subject,
+                                 changed_at=args.changed_at)
         except PMError as exc:
             if mode != 'trusted':
                 raise
@@ -653,7 +723,16 @@ def run(args):
                   'receipt': None}, args.output)
             return 3
         emit(result, args.output)
-        return 0
+        return int(result['receipt']['exit_code'])
+    elif args.command == 'timing':
+        report = timing_report(repo, args.limit)
+        if args.format == 'markdown':
+            text = timing_markdown(report)
+            if args.output:
+                atomic_replace(args.output, text)
+            print(text, end='' if text.endswith('\n') else '\n')
+        else:
+            emit(report, args.output)
     elif args.command == 'defect':
         if args.defect_command == 'list':
             emit(defect_list(repo, args.task, args.status))
@@ -680,11 +759,28 @@ def run(args):
 
 def main(argv=None):
     ensure_utf8_stdio()
-    args = parser().parse_args(argv)
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    argument_parser = parser()
+    try:
+        args = argument_parser.parse_args(raw_args)
+    except _ParserError as exc:
+        if '--json-errors' in raw_args:
+            error = PMError(str(exc), code='INVALID_ARGUMENTS',
+                            next_command='project-memory --help 查看可用参数；修正后重试',
+                            details={'argument_error': str(exc)})
+            print(json_text(error.as_dict()), file=sys.stderr)
+        else:
+            exc.parser.print_usage(sys.stderr)
+            print(f'{exc.parser.prog}：错误：{exc}', file=sys.stderr)
+        return 2
     try:
         return run(args)
     except PMError as e:
-        print(f'project-memory: {e}', file=sys.stderr)
+        if args.json_errors:
+            print(json_text(e.as_dict()), file=sys.stderr)
+        else:
+            suffix = f'\n下一步：{e.next_command}' if e.next_command else ''
+            print(f'project-memory: {e}{suffix}', file=sys.stderr)
         return 1
 
 

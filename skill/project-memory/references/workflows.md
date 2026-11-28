@@ -1,6 +1,42 @@
 # 工作流与 CLI 操作
 
-CLI 运行在 Python 3.11 及以上，不需要运行时依赖。在分发目录用 `python3 -m project_memory CMD`；在已初始化的仓库里用 `PYTHONPATH=.project-memory/tooling python3 -m project_memory CMD`。
+CLI 运行在 Python 3.11 及以上，不需要运行时依赖。下文统一用原生启动器 `project-memory CMD`。安装 wheel 后直接可用；只克隆了分发目录时，把它的 `bin/` 加入 `PATH`，并设置 `PROJECT_MEMORY_PYTHON` 为可用的 Python 路径。初始化复制的 `.project-memory/tooling/` 是离线恢复副本，日常不要用裸 `python -m` 或 `PYTHONPATH` 加载它。
+
+## 可选能力配置
+
+默认使用 baseline/1，不自动特化。只有当前 agent、工具或用户显式选择时才可使用 tool-assisted/1；不得根据模型名、自报能力或历史会话猜测能力。选择依据限于工具 manifest、只读探测或用户明确确认。探测失败、工具失败、证据截断或写冲突时，一律回退到 baseline/1，并按 audit 要求说明。只读并行和 compact 输出不得丢失证据，失败时关闭对应能力。
+
+唯一 JSON 契约如下；profile 只做向后兼容的加法演进：
+
+```json
+{
+  "default": "baseline/1",
+  "profiles": {
+    "baseline/1": {
+      "mode": "serial",
+      "response": "full",
+      "fallback": null
+    },
+    "tool-assisted/1": {
+      "selector": ["current_agent", "runtime_adapter", "user"],
+      "basis": ["tool_manifest", "read_only_probe", "user_confirmation"],
+      "enabled": ["parallel_read_only", "compact_json", "mcp_read_only"],
+      "fallback": "baseline/1"
+    }
+  },
+  "forbidden_basis": ["model_name", "self_reported_ability", "prior_session"],
+  "invariants": [
+    "evidence_levels_unchanged",
+    "criterion_coverage_unchanged",
+    "independent_verification_unchanged",
+    "human_approval_unchanged",
+    "persisted_schema_unchanged"
+  ],
+  "audit": "启用或降级时在会话输出说明，并在首个 run checkpoint --note 记录同一行"
+}
+```
+
+能力特化不改变证据级别、criterion 覆盖、独立验证、人工审批和持久化 schema；不自动安装工具，不联网，不新增运行配置，也不改变 `.project-memory` schema。compact 发生截断时必须标明有损，不能把截断结果当完整证据。
 
 ## 默认没有破坏性操作
 
@@ -11,13 +47,13 @@ CLI 运行在 Python 3.11 及以上，不需要运行时依赖。在分发目录
 ## 初始化与工具同步
 
 ```bash
-python3 -m project_memory init --repo /path/to/repo --install both
+project-memory init --repo /path/to/repo --install both
 ```
 
 已有多种文档根的工作区，用 overlay，不要新建 `docs/`：
 
 ```bash
-python3 -m project_memory init --repo /path/to/workspace --install none --profile overlay \
+project-memory init --repo /path/to/workspace --install none --profile overlay \
   --docs-root doc/new_doc \
   --mirror-root pro2-mixed-training/docs/project-docs \
   --legacy-root doc/_legacy_2026-10-23
@@ -34,18 +70,34 @@ overlay 不写文档占位，所以要自己补一篇当前状态文档，再设
 分发目录里的 CLI 和 Skill 更新后，先看差异再同步：
 
 ```bash
-python3 -m project_memory sync-tooling --repo .
-python3 -m project_memory sync-tooling --repo . --write
+project-memory sync-tooling --repo .
+project-memory sync-tooling --repo . --write
 ```
 
-第一行只报告 `added`、`changed`、`extra` 和 `unchanged`。`--write` 只更新已跟踪的工具文件，不删除 `extra`，也不覆盖已安装到 `.agents` 或 `.claude` 的 Skill 副本。Skill 和 CLI 变更需要人工审查。
+第一行只报告 `added`、`changed`、`extra` 和 `unchanged`。`--write` 只更新已跟踪的工具文件，不删除 `extra`，也不覆盖已安装到 `.agents` 或 `.claude` 的 Skill 副本。Skill 和 CLI 变更需要人工审查。若当前 CLI 来自目标仓库的 `.project-memory/tooling`，同步会以 `TOOLING_SOURCE_EQUALS_TARGET` 拒绝自我对比；请改从新的分发目录或已安装的新 CLI 执行。
+
+## 状态、自检与 Agent 接口
+
+```bash
+project-memory status --repo . --format markdown
+project-memory doctor --repo . --format json
+project-memory --response-profile compact status --repo . --format json
+project-memory --json-errors status --repo /missing
+project-memory mcp --repo .
+```
+
+`status` 从 canonical 记录派生一屏阻塞与下一步；blocked Goal 同时进入 `blocked_goals`、Markdown「阻塞与风险」和可执行的 `goal show` 恢复动作。`doctor` 检查 Git、配置、工具副本、pytest、入口和 current 审计。两者都不写记录。`status` 的退出码 0 只表示报告生成成功，不表示无阻塞；门禁仍使用 `audit --fail-on high` 等明确命令。`doctor` 同理，失败项要看 JSON 的 `status` 与 `checks`。恢复命令会按已安装启动器、仓库内离线副本或分发目录入口生成；没有启动器时使用当前解释器的绝对路径与 `-I -P` 隔离加载，不依赖裸 `python` 或 `PYTHONPATH`。工具修复明确区分预览与 `--write`；从 vendored CLI 自我同步会改为提示切换新分发目录，而不是给出一条必然失败的命令。
+
+根选项 `--response-profile compact` 只影响 JSON，截断时增加 `_compact`；`--json-errors` 把 `PMError` 和参数错误的 `code`、`message`、`next_command`、`details` 写到 stderr，stdout 不混入错误。参数错误使用 `INVALID_ARGUMENTS`，退出码仍为 2；不加该选项时保留中文用法提示。非法状态 `limit` 使用 `INVALID_LIMIT`，恢复命令会给出允许的范围示例。
+
+`mcp` 是 stdio JSON-RPC 服务，只开放三个只读工具：状态、词法检索、验证耗时。它不监听端口，不提供写入、执行、审批或合并能力。工具错误返回 JSON 文本，保留 `PMError` 的 `code`、`message`、`next_command`、`details`；未预期异常统一为 `INTERNAL_ERROR`，不暴露原始异常。`limit` 对目标列表生效且不会被 compact 默认值二次压小；检索 `limit` 只限制结果条数，不截掉条内证据。词法结果带 `matched_terms`，分散命中时附 `excerpts`。耗时 `limit` 只限制 `records`，`by_command`、`invalid` 与汇总仍覆盖全部有效收据。状态 `limit` 可能让阻塞目标占满详情列表；Markdown 会明确提示活跃目标被挤出，而不是误报没有进展。
 
 ## Goal
 
 创建目标。至少一个必达成功标准；默认 `proposed`：
 
 ```bash
-python3 -m project_memory goal create --repo . \
+project-memory goal create --repo . \
   --id G-AUTH --title '修复认证绕过' \
   --background '审查发现缺少令牌时仍可通过' \
   --outcome '未授权请求被拒绝，且凭据不落代码' \
@@ -60,9 +112,9 @@ python3 -m project_memory goal create --repo . \
 查看、列出和评估：
 
 ```bash
-python3 -m project_memory goal show --repo . --id G-AUTH
-python3 -m project_memory goal list --repo .
-python3 -m project_memory goal evaluate --repo . --id G-AUTH
+project-memory goal show --repo . --id G-AUTH
+project-memory goal list --repo .
+project-memory goal evaluate --repo . --id G-AUTH
 ```
 
 `evaluate` 只看证据，不看 Issue 是否关闭。未满足时退出码为 2，满足时为 0。例外：必达标准集合为空（例如所有判据被改成可选或删除）时退出 0，但 `satisfied=false`、`evaluation_status=insufficient_evidence`、`status_problems` 含 `no_required_criteria`；自动化要读 `satisfied`/`effective_status`/`status_trusted`/`status_problems`，不要只看退出码。评估结论有 caveat：它检查证据是否存在并绑定当前提交，不判断证据在语义上是否支持标准。
@@ -70,13 +122,13 @@ python3 -m project_memory goal evaluate --repo . --id G-AUTH
 添加证据：
 
 ```bash
-python3 -m project_memory goal evidence --repo . --id G-AUTH \
+project-memory goal evidence --repo . --id G-AUTH \
   --criterion C1 --kind verification --ref VER-f17891e6cdd3
 
-python3 -m project_memory goal evidence --repo . --id G-AUTH \
+project-memory goal evidence --repo . --id G-AUTH \
   --criterion C2 --kind test --ref artifacts/tests-auth.log --exit-code 0
 
-python3 -m project_memory goal evidence --repo . --id G-AUTH \
+project-memory goal evidence --repo . --id G-AUTH \
   --criterion C2 --kind manual \
   --ref 'https://github.com/example/repo/pull/12#pullrequestreview-1' \
   --approved-by 'owner@example.com'
@@ -92,11 +144,11 @@ python3 -m project_memory goal evidence --repo . --id G-AUTH \
 受控状态转换：
 
 ```bash
-python3 -m project_memory goal transition --repo . --id G-AUTH \
+project-memory goal transition --repo . --id G-AUTH \
   --to approved --approved-by 'owner@example.com' --reason 'Grooming 通过'
-python3 -m project_memory goal transition --repo . --id G-AUTH --to active
-python3 -m project_memory goal transition --repo . --id G-AUTH --to evaluating
-python3 -m project_memory goal transition --repo . --id G-AUTH \
+project-memory goal transition --repo . --id G-AUTH --to active
+project-memory goal transition --repo . --id G-AUTH --to evaluating
+project-memory goal transition --repo . --id G-AUTH \
   --to achieved --approved-by 'owner@example.com' --reason 'C1-C3 均有独立验证'
 ```
 
@@ -109,7 +161,7 @@ python3 -m project_memory goal transition --repo . --id G-AUTH \
 开始一次执行：
 
 ```bash
-python3 -m project_memory run start --repo . \
+project-memory run start --repo . \
   --goal G-AUTH --task 325 --run-id run-dev-1 \
   --agent qoder --model-provider qoder-cn --model-id dfmodel \
   --tool qoder-desktop --session-id <session-id> \
@@ -125,7 +177,7 @@ python3 -m project_memory run start --repo . \
 写检查点：
 
 ```bash
-python3 -m project_memory run checkpoint --repo . \
+project-memory run checkpoint --repo . \
   --task 325 --run-id run-dev-1 \
   --completed '定位绕过路径' --remaining '补测试并运行' \
   --evidence 'src/auth.py' --head-sha <40位SHA>
@@ -136,7 +188,7 @@ python3 -m project_memory run checkpoint --repo . \
 结束执行：
 
 ```bash
-python3 -m project_memory run finish --repo . \
+project-memory run finish --repo . \
   --task 325 --run-id run-dev-1 \
   --completed '拒绝无令牌请求' --remaining '检查硬编码凭据' \
   --commit <40位SHA> --changed-file src/auth.py \
@@ -151,9 +203,9 @@ python3 -m project_memory run finish --repo . \
 恢复：
 
 ```bash
-python3 -m project_memory run resume --repo . --task 325
-python3 -m project_memory run resume --repo . --task 325 --run-id run-dev-1
-python3 -m project_memory run resume --repo . --goal G-AUTH
+project-memory run resume --repo . --task 325
+project-memory run resume --repo . --task 325 --run-id run-dev-1
+project-memory run resume --repo . --task 325 --goal G-AUTH
 ```
 
 返回状态：
@@ -174,8 +226,8 @@ python3 -m project_memory run resume --repo . --goal G-AUTH
 查看和列出：
 
 ```bash
-python3 -m project_memory run show --repo . --task 325 --run-id run-dev-1
-python3 -m project_memory run list --repo . --goal G-AUTH
+project-memory run show --repo . --task 325 --run-id run-dev-1
+project-memory run list --repo . --goal G-AUTH
 ```
 
 ## 独立验证
@@ -185,17 +237,18 @@ python3 -m project_memory run list --repo . --goal G-AUTH
 先跑快照执行，拿到收据：
 
 ```bash
-python3 -m project_memory test-run --repo . --agent qoder \
+project-memory test-run --repo . --agent qoder \
   --command 'python -m unittest tests.test_auth' --trusted
 # 输出 .project-memory/receipts/EXE-<id>.json
 ```
 
 ```bash
-python3 -m project_memory verify --repo . \
+project-memory verify --repo . \
   --target-run run-dev-1 --verifier-run run-verify-1 \
   --standard '认证绕过与凭据处理审查' \
   --verdict pass --evidence-level locally_observed \
   --test-receipt .project-memory/receipts/EXE-<id>.json \
+  --criterion-evidence criterion-evidence.json \
   --expected-sha <被验证执行的head SHA>
 ```
 
@@ -224,28 +277,28 @@ CLI 不再完全离线：`verify --pr` 会通过 GitHub REST 读取 CI，失败�
 ```
 
 ```bash
-python3 -m project_memory verify --repo . \
+project-memory verify --repo . \
   --target-run run-dev-1 --verifier-run run-verify-1 \
   --standard '凭据处理审查' --verdict fail --evidence-level locally_observed \
   --test-receipt .project-memory/receipts/EXE-<id>.json --findings-file findings.json
 ```
 
-pass 会把目标执行置为 `verified`；fail 置为 `failed` 并创建缺陷。验证命令在未通过时退出码为 2。
+本地 pass 记录最多是 `MANUAL_REVIEW_REQUIRED`、`verified=false`，不会把目标执行置为 `verified`，也不能满足 Goal；fail 置为 `failed` 并创建缺陷。只有仓库外受保护信任锚对记录做分离签名并验证通过，才可能成为 `VERIFIED`。验证命令在未通过时退出码为 2。
 
 ## 签名审批
 
 人工批准不靠 Agent 填邮箱或 `--approved-by`，而是一条由仓库外审批私钥签名的独立记录；它证明谁在何时批准了哪个提交：
 
 ```bash
-python3 -m project_memory approval request --repo . --commit <head SHA> \
+project-memory approval request --repo . --commit <head SHA> \
   --approver lead@example.com --output C:/Temp/approval-request.json
 # 由持有审批私钥的人在仓库外签名
 openssl dgst -sha256 -sign <审批私钥> -out C:/Temp/approval.sig C:/Temp/approval-request.json
-python3 -m project_memory approval attach --repo . \
+project-memory approval attach --repo . \
   --request C:/Temp/approval-request.json --signature C:/Temp/approval.sig \
   --anchor /path/outside/repo/approval-anchor.json
 export PROJECT_MEMORY_APPROVAL_ANCHOR=/path/outside/repo/approval-anchor.json
-python3 -m project_memory approval verify --repo . \
+project-memory approval verify --repo . \
   --record .project-memory/approvals/<approval-id>.json --commit <head SHA>
 ```
 
@@ -258,7 +311,7 @@ python3 -m project_memory approval verify --repo . \
 批准之后用普通 Goal 证据挂载：
 
 ```bash
-python3 -m project_memory goal evidence --repo . --id G-AUTH --criterion C1 \
+project-memory goal evidence --repo . --id G-AUTH --criterion C1 \
   --kind approval --ref .project-memory/approvals/<approval-id>.json
 ```
 
@@ -267,30 +320,31 @@ python3 -m project_memory goal evidence --repo . --id G-AUTH --criterion C1 \
 ## 缺陷
 
 ```bash
-python3 -m project_memory defect list --repo . --task 325
-python3 -m project_memory defect show --repo . --id DEF-1b77a3e93a52
-python3 -m project_memory defect update --repo . --id DEF-1b77a3e93a52 \
+project-memory defect list --repo . --task 325
+project-memory defect show --repo . --id DEF-1b77a3e93a52
+project-memory defect update --repo . --id DEF-1b77a3e93a52 \
   --status fixed --fixed-in-sha <40位SHA> --note '改为环境变量并常量时间比较'
-python3 -m project_memory defect update --repo . --id DEF-1b77a3e93a52 \
+project-memory defect update --repo . --id DEF-1b77a3e93a52 \
   --status wontfix --note '该路径已删除'
 ```
 
 `fixed` 必须绑定存在且完整的提交 SHA。`verified` 不能手工设置，`defect update --status verified` 会被拒绝；只能由 pass 验证的 `--resolves-defect` 产生。缺陷必须已经 `fixed` 或 `verified`，且属于同一任务：
 
 ```bash
-python3 -m project_memory verify --repo . \
+project-memory verify --repo . \
   --target-run run-fix-1 --verifier-run run-verify-2 \
   --standard '重新验证凭据处理' --verdict pass --evidence-level locally_observed \
   --test-receipt .project-memory/receipts/EXE-<id>.json \
+  --criterion-evidence criterion-evidence.json \
   --resolves-defect DEF-1b77a3e93a52
 ```
 
 ## 知识对账
 
 ```bash
-python3 -m project_memory reconcile --repo .
-python3 -m project_memory reconcile --repo . --format markdown
-python3 -m project_memory reconcile --repo . --fail-on high
+project-memory reconcile --repo .
+project-memory reconcile --repo . --format markdown
+project-memory reconcile --repo . --fail-on high
 ```
 
 对账检查：已达成的 Goal 是否仍有未满足标准、有 Goal 但没有执行、高等级缺陷、pass 没有验证记录、孤立执行、未验证提交、验证记录缺失、handoff 缺失、基准不是祖先、多个活跃 executor、旧提交验证、Agent 自报 pass、缺陷标为 verified 但没有有效验证记录、修复提交不在历史中、文档审计发现、accepted ADR 未关联。verifier run 不参与未验证提交和多个活跃执行的判断。
@@ -302,8 +356,8 @@ python3 -m project_memory reconcile --repo . --fail-on high
 先读 `entry_doc`，再用 `audit --scope current` 确认当前有效文档集合：
 
 ```bash
-python3 -m project_memory audit --repo . --scope current --fail-on high
-python3 -m project_memory search --repo . '要核对的具体说法'
+project-memory audit --repo . --scope current --fail-on high
+project-memory search --repo . '要核对的具体说法'
 ```
 
 不要从 `legacy_roots`、档案、证据快照或计划里推导当前状态。`entry_doc` 必须声明 `status: "current"`；缺少 `last_verified_at` 报 low，超过 `max_verified_age_days` 报 medium。入口缺失或不是 current 报 high。五个接手问题和阅读顺序见 `onboarding.md`。
@@ -314,13 +368,13 @@ python3 -m project_memory search --repo . '要核对的具体说法'
 
 ```bash
 # 实时 Issue
-python3 -m project_memory start --repo . --issue 325 --slug ORG/REPO --output context.json
+project-memory start --repo . --issue 325 --slug ORG/REPO --output context.json
 
 # 离线快照
-python3 -m project_memory start --repo . --issue-file issue.json --output context.json
+project-memory start --repo . --issue-file issue.json --output context.json
 
 # 没有 GitHub 的本地任务
-python3 -m project_memory start --repo . --task-file task.json --output context.json
+project-memory start --repo . --task-file task.json --output context.json
 ```
 
 返回 `task_id`、来源（`github_api`、`local_task_file` 或 `provided_snapshot_unverified`）、可为空的 `base_sha`、`vcs`、证据指针、抽取出的引用和词法匹配到的文档候选。
@@ -330,7 +384,7 @@ python3 -m project_memory start --repo . --task-file task.json --output context.
 ## 通用交接
 
 ```bash
-python3 -m project_memory handoff --repo . --task 325 --agent codex \
+project-memory handoff --repo . --task 325 --agent codex \
   --run-id codex-325-attempt-01 --completed '实现认证中间件' \
   --remaining '检查管理员绕过路径' --evidence 'PR #342'
 ```
@@ -338,7 +392,7 @@ python3 -m project_memory handoff --repo . --task 325 --agent codex \
 把记录写到被审计仓库之外：
 
 ```bash
-python3 -m project_memory handoff --repo /audited/repo --task local-task-id \
+project-memory handoff --repo /audited/repo --task local-task-id \
   --agent codex --run-id run-01 --completed '读完文档' --remaining '核对结论' \
   --store /tmp/handoffs
 ```
@@ -350,7 +404,7 @@ run ID 不可复用。相同内容重试是幂等的；状态发生变化就换�
 ## 完成检查
 
 ```bash
-python3 -m project_memory finish --repo . --issue-file issue.json \
+project-memory finish --repo . --issue-file issue.json \
   --pr-file pr.json \
   --test-command 'python -m unittest' --test-exit 0 --test-log tests.log \
   --ci-url 'https://ci.example/run/1' --ci-status passed \
@@ -368,7 +422,7 @@ python3 -m project_memory finish --repo . --issue-file issue.json \
 ## 决策
 
 ```bash
-python3 -m project_memory decision --repo . --title 'Redis 缓存策略' \
+project-memory decision --repo . --title 'Redis 缓存策略' \
   --topic caching --issue 325 --owner backend-team \
   --options '本地缓存; Redis; 不用缓存' --rationale '多节点需要共享失效'
 ```
@@ -378,12 +432,12 @@ python3 -m project_memory decision --repo . --title 'Redis 缓存策略' \
 ## 写文档
 
 ```bash
-python3 -m project_memory new-doc --repo . \
+project-memory new-doc --repo . \
   --id DOC-CACHE-001 --title '缓存口径' \
   --kind canonical --status draft \
   --owner backend-team --path docs/topics/cache.md --issue 325
 
-python3 -m project_memory new-doc --repo . \
+project-memory new-doc --repo . \
   --id EVID-CACHE-2026-10 --title '缓存基准原始记录' \
   --kind evidence --status evidence \
   --owner backend-team --path docs/evidence/cache-2026-10.md
@@ -396,11 +450,11 @@ python3 -m project_memory new-doc --repo . \
 ## 审计、图谱与检索
 
 ```bash
-python3 -m project_memory audit --repo . --scope current --fail-on high
-python3 -m project_memory audit --repo .
-python3 -m project_memory graph --repo .
-python3 -m project_memory search --repo . '角色权限兼容'
-python3 -m project_memory search --repo . --backend semantic \
+project-memory audit --repo . --scope current --fail-on high
+project-memory audit --repo .
+project-memory graph --repo .
+project-memory search --repo . '角色权限兼容'
+project-memory search --repo . --backend semantic \
   --model /models/local-sentence-transformer 'role authorization'
 ```
 

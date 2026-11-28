@@ -22,7 +22,8 @@ def issue_snapshots(repo: Path):
     for folder, prefix in [('issues', 'ISSUE'), ('prs', 'PR')]:
         for p in sorted((repo / '.project-memory' / folder).glob('*.json')):
             obj = safe_json(p)
-            if not isinstance(obj, dict) or not isinstance(obj.get('number'), int):
+            number = obj.get('number') if isinstance(obj, dict) else None
+            if isinstance(number, bool) or not isinstance(number, int) or number < 1:
                 continue
             yield prefix, obj, relpath(repo, p)
 
@@ -81,8 +82,13 @@ def build_graph(repo: Path, config: dict | None = None) -> dict:
     for prefix, obj, path in issue_snapshots(repo):
         num = obj['number']
         node_id = f'{prefix}:{num}'
-        content = (str(obj.get('title') or '') + '\n' + str(obj.get('body') or ''))[:50000]
-        nodes[node_id] = {'id': node_id, 'type': 'issue' if prefix == 'ISSUE' else 'pull_request', 'path': path, 'title': obj.get('title') or f'{prefix} #{num}', 'status': obj.get('state') or 'unknown', 'authority': 'canonical', 'text': content}
+        title = obj.get('title')
+        if not isinstance(title, str) or not title:
+            title = f'{prefix} #{num}'
+        state = obj.get('state')
+        status = state if isinstance(state, str) and state else 'unknown'
+        content = (title + '\n' + str(obj.get('body') or ''))[:50000]
+        nodes[node_id] = {'id': node_id, 'type': 'issue' if prefix == 'ISSUE' else 'pull_request', 'path': path, 'title': title, 'status': status, 'authority': 'canonical', 'text': content}
         ars, irs, docs = links(content)
         for adr in ars:
             edges.add((node_id, adr, 'references'))
@@ -109,13 +115,29 @@ def lexical_search(graph: dict, query: str, top_k: int = 6, include_archived: bo
     scored = []
     for n, tf in zip(nodes, docs):
         score = 0.0
+        matched = []
         for term, count in q.items():
             if term in tf:
-                score += min(3, count) * math.log1p(tf[term]) * (1 + math.log((N + 1) / (df[term] + 1)))
+                weight = min(3, count) * math.log1p(tf[term]) * (1 + math.log((N + 1) / (df[term] + 1)))
+                score += weight
+                matched.append((term, weight))
         if score > 0:
-            text = n['text'].replace('\n', ' ')
-            pos = next((text.lower().find(t) for t in q if text.lower().find(t) >= 0), 0)
-            scored.append({
+            text = (n['title'] + '\n' + n['text']).replace('\n', ' ')
+            lowered = text.lower()
+            matched.sort(key=lambda item: (-item[1], item[0]))
+            matched_terms = [term for term, _ in matched]
+            snippets = []
+            for term in matched_terms:
+                if any(term in snippet.lower() for snippet in snippets):
+                    continue
+                pos = lowered.find(term)
+                start = max(0, pos - 75)
+                if len(text) > 310:
+                    start = min(start, len(text) - 310)
+                snippets.append(text[start:start + 310])
+                if len(snippets) == 3:
+                    break
+            result = {
                 'id': n['id'],
                 'type': n['type'],
                 'path': n['path'],
@@ -123,8 +145,12 @@ def lexical_search(graph: dict, query: str, top_k: int = 6, include_archived: bo
                 'authority': n.get('authority', 'canonical'),
                 'status': n.get('status', 'unknown'),
                 'score': round(score, 5),
-                'excerpt': text[max(0, pos - 75):pos + 235],
-            })
+                'matched_terms': matched_terms,
+                'excerpt': snippets[0],
+            }
+            if len(snippets) > 1:
+                result['excerpts'] = snippets
+            scored.append(result)
     scored.sort(key=lambda x: (-x['score'], x['id']))
     return scored[:top_k]
 

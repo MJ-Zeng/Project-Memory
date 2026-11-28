@@ -10,7 +10,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from .common import (PMError, atomic_replace, git_sha_optional, json_text,
+from .common import (PMError, atomic_replace, ensure_inside_repo, git_sha_optional, json_text,
                      record_lock, relpath, safe_json, utc_now, validate_identifier, write_new)
 from .knowledge import (audit, iter_docs, load_config, load_doc, log_problem,
                         valid_http_url)
@@ -151,10 +151,41 @@ def _approval_path(repo: Path, approval_id: str) -> Path:
     return _approval_dir(repo) / (approval_id + '.json')
 
 
-def _json_files(path: Path):
+def _json_files(path: Path, repo: Path | None = None):
     if not path.is_dir():
         return []
-    return sorted(p for p in path.rglob('*.json') if p.is_file())
+    if repo is not None:
+        ensure_inside_repo(repo, path, '记录目录')
+    files = []
+    for candidate in sorted(path.rglob('*.json')):
+        if repo is not None:
+            ensure_inside_repo(repo, candidate, '记录文件')
+        if candidate.is_file():
+            files.append(candidate)
+    return files
+
+
+def _json_records(path: Path, repo: Path, exclude=None) -> list[dict]:
+    records = []
+    for file_path in _json_files(path, repo):
+        if exclude is not None and exclude(file_path):
+            continue
+        record = safe_json(file_path)
+        if not isinstance(record, dict):
+            raise PMError(f'记录必须是 JSON 对象：{file_path}')
+        records.append(record)
+    return records
+
+
+def _record_sort_key(record: dict, id_field: str) -> tuple[str, str]:
+    values = []
+    for field in ('created_at', id_field):
+        value = record.get(field)
+        if value is not None and not isinstance(value, str):
+            raise PMError(f'记录字段 {field} 必须是字符串', code='INVALID_RECORD_FIELD',
+                          next_command='修复对应 JSON 记录的字段类型后重试')
+        values.append(value or '')
+    return values[0], values[1]
 
 
 def _is_checkpoint_path(path: Path) -> bool:
@@ -373,7 +404,7 @@ def create_goal(repo: Path, goal_id: str, title: str, background: str, outcome: 
 
 
 def iter_goals(repo: Path):
-    return [safe_json(p) for p in _json_files(_root(repo, 'goals'))]
+    return _json_records(_root(repo, 'goals'), repo)
 
 
 def load_goal(repo: Path, goal_id: str) -> dict:
@@ -1047,12 +1078,12 @@ def _criterion_evidence_entries(value, repo: Path, goal: dict, target: dict,
                 raise PMError('执行收据退出码非 0，不能声明 pass')
         ci_url = _single_line(str(item.get('evidence_ci_url') or ''), 'evidence_ci_url',
                               required=source == 'ci')
-        ci_status = _single_line(str(item.get('evidence_ci_status') or ''), 'evidence_ci_status',
-                                 required=source == 'ci')
+        _single_line(str(item.get('evidence_ci_status') or ''), 'evidence_ci_status',
+                     required=source == 'ci')
         review_url = _single_line(str(item.get('evidence_review_url') or ''),
                                   'evidence_review_url', required=source == 'review')
-        review_state = _single_line(str(item.get('evidence_review_state') or ''),
-                                    'evidence_review_state', required=source == 'review')
+        _single_line(str(item.get('evidence_review_state') or ''), 'evidence_review_state',
+                     required=source == 'review')
         if ci_url and not _valid_http_url(ci_url):
             raise PMError('evidence_ci_url 必须是 http(s) 地址')
         if review_url and not _valid_http_url(review_url):
@@ -2269,13 +2300,13 @@ def start_run(repo: Path, goal_id: str, task, run_id: str, agent: str,
 
 
 def iter_runs(repo: Path, task=None, goal=None):
-    runs = [safe_json(p) for p in _json_files(_root(repo, 'runs')) if not _is_checkpoint_path(p)]
+    runs = _json_records(_root(repo, 'runs'), repo, _is_checkpoint_path)
     if task is not None:
         key = _task_key(task)
         runs = [r for r in runs if _task_key(r.get('task')) == key]
     if goal is not None:
         runs = [r for r in runs if r.get('goal_id') == goal]
-    return sorted(runs, key=lambda r: (r.get('created_at') or '', r.get('run_id') or ''))
+    return sorted(runs, key=lambda r: _record_sort_key(r, 'run_id'))
 
 
 def load_run(repo: Path, task, run_id: str) -> dict:
@@ -2329,6 +2360,7 @@ def checkpoint_run(repo: Path, task, run_id: str, completed, remaining, blockers
     if not record['completed'] and not record['remaining']:
         raise PMError('检查点必须写明已完成或剩余的工作')
     directory = _checkpoint_dir(repo, task, run_id)
+    ensure_inside_repo(repo, directory, '检查点目录')
     previous = sorted(directory.glob('*.json')) if directory.is_dir() else []
     if previous:
         latest = safe_json(previous[-1])
@@ -2399,6 +2431,7 @@ def finish_run(repo: Path, task, run_id: str, completed, remaining, blockers=Non
         'next_actions': _list_of_strings(next_actions, 'next_actions'),
     }
     handoff_path = _handoff_path(repo, run['task'], run_id)
+    ensure_inside_repo(repo, handoff_path, '交接记录路径')
     if handoff_path.is_file():
         existing_handoff = safe_json(handoff_path)
         if existing_handoff.get('schema_version') == '1.1':
@@ -2407,15 +2440,37 @@ def finish_run(repo: Path, task, run_id: str, completed, remaining, blockers=Non
         return {'schema_version': '1.2', 'kind': 'run_finish_result', 'run_id': run_id,
                 'would_write_handoff': relpath(repo, handoff_path), 'metadata': metadata,
                 'handoff_exists': handoff_path.is_file(), 'dry_run': True}
-    record = write_handoff(repo, run['task'], run['agent'], run_id, completed, remaining,
-                           blockers or [], evidence or [], run.get('git', {}).get('base_sha'),
-                           metadata=metadata)
-    updated = _mutate(_run_path(repo, run['task'], run_id), lambda current: {
-        **current, 'status': status, 'git': {**current.get('git', {}), 'head_sha': head},
-        'ended_at': utc_now(), 'handoff': relpath(repo, handoff_path),
-        'evidence': list(current.get('evidence', [])) + _list_of_strings(evidence, 'evidence'),
-        'blockers': _list_of_strings(blockers, 'blockers'),
-    })
+    run_path = _run_path(repo, run['task'], run_id)
+    with record_lock(run_path, label='执行记录'), record_lock(handoff_path, label='交接记录'):
+        if handoff_path.is_file():
+            existing_handoff = safe_json(handoff_path)
+            if existing_handoff.get('schema_version') == '1.1':
+                raise PMError(f'{run_id} 已有 1.1 handoff；1.1 不可原地升级为 1.2，请使用新的 run ID 记录本次 finish')
+        handoff_existed = handoff_path.is_file()
+        if run.get('status') == status and handoff_existed:
+            record = write_handoff(repo, run['task'], run['agent'], run_id, completed, remaining,
+                                   blockers or [], evidence or [], run.get('git', {}).get('base_sha'),
+                                   metadata=metadata)
+            return {'schema_version': '1.2', 'kind': 'run_finish_result',
+                    'run': safe_json(run_path), 'handoff': record,
+                    'handoff_path': relpath(repo, handoff_path)}
+        record = write_handoff(repo, run['task'], run['agent'], run_id, completed, remaining,
+                               blockers or [], evidence or [], run.get('git', {}).get('base_sha'),
+                               metadata=metadata)
+        try:
+            updated = _mutate(run_path, lambda current: {
+                **current, 'status': status, 'git': {**current.get('git', {}), 'head_sha': head},
+                'ended_at': utc_now(), 'handoff': relpath(repo, handoff_path),
+                'evidence': list(current.get('evidence', [])) + _list_of_strings(evidence, 'evidence'),
+                'blockers': _list_of_strings(blockers, 'blockers'),
+            })
+        except Exception:
+            if not handoff_existed:
+                try:
+                    handoff_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    raise PMError(f'交接记录已写出，但执行记录更新失败且回滚失败：{handoff_path}') from exc
+            raise
     return {'schema_version': '1.2', 'kind': 'run_finish_result', 'run': updated,
             'handoff': record, 'handoff_path': relpath(repo, handoff_path)}
 
@@ -2557,7 +2612,7 @@ def iter_verifications(repo: Path, task=None, goal=None, target_run=None):
         values = [v for v in values if v.get('goal_id') == goal]
     if target_run is not None:
         values = [v for v in values if v.get('target_run') == target_run]
-    return sorted(values, key=lambda v: (v.get('created_at') or '', v.get('verification_id') or ''))
+    return sorted(values, key=lambda v: _record_sort_key(v, 'verification_id'))
 
 
 def load_verification(repo: Path, task, verification_id: str) -> dict:
@@ -2565,13 +2620,13 @@ def load_verification(repo: Path, task, verification_id: str) -> dict:
 
 
 def iter_defects(repo: Path, task=None, status=None):
-    values = [safe_json(p) for p in _json_files(_root(repo, 'defects'))]
+    values = _json_records(_root(repo, 'defects'), repo)
     if task is not None:
         key = _task_key(task)
         values = [d for d in values if _task_key(d.get('task')) == key]
     if status is not None:
         values = [d for d in values if d.get('status') == status]
-    return sorted(values, key=lambda d: (d.get('created_at') or '', d.get('defect_id') or ''))
+    return sorted(values, key=lambda d: _record_sort_key(d, 'defect_id'))
 
 
 def load_defect(repo: Path, defect_id: str) -> tuple[dict, Path]:
@@ -2759,13 +2814,14 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
         blocking_defects = [d for d in _open_high_defects(repo, goal['id'])
                             if d.get('defect_id') not in resolved_ids]
         if blocking_defects:
-            _audit_attempt(repo, outcome='rejected', reason='blocking_high_defects',
-                           target_run=target_run, verifier_run=verifier_run,
-                           standard=standard, verdict=verdict,
-                           evidence_level=evidence_level,
-                           blocking_defects=[d['defect_id'] for d in blocking_defects],
-                           verified=False, worktree_dirty=worktree_dirty,
-                           tracked_changes=tracked_status, log_content_sha256=log_hash)
+            if not dry_run:
+                _audit_attempt(repo, outcome='rejected', reason='blocking_high_defects',
+                               target_run=target_run, verifier_run=verifier_run,
+                               standard=standard, verdict=verdict,
+                               evidence_level=evidence_level,
+                               blocking_defects=[d['defect_id'] for d in blocking_defects],
+                               verified=False, worktree_dirty=worktree_dirty,
+                               tracked_changes=tracked_status, log_content_sha256=log_hash)
             return {'schema_version': '1.2', 'kind': 'verify_result',
                     'status': 'BLOCKED_BY_DEFECT', 'verified': False,
                     'verification': None,
@@ -2781,13 +2837,14 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
         mapping = _mapping_summary(criterion_entries, goal)
         if mapping['status'] not in ('complete', 'review_required'):
             status = _mapping_outcome(criterion_entries, mapping)
-            _audit_attempt(repo, outcome='rejected', reason='incomplete_mapping',
-                           target_run=target_run, verifier_run=verifier_run,
-                           standard=standard, verdict=verdict,
-                           evidence_level=evidence_level, mapping_status=status,
-                           verified=False, worktree_dirty=worktree_dirty,
-                           tracked_changes=tracked_status, log_content_sha256=log_hash,
-                           receipt_id=(receipt_info or {}).get('receipt', {}).get('receipt_id'))
+            if not dry_run:
+                _audit_attempt(repo, outcome='rejected', reason='incomplete_mapping',
+                               target_run=target_run, verifier_run=verifier_run,
+                               standard=standard, verdict=verdict,
+                               evidence_level=evidence_level, mapping_status=status,
+                               verified=False, worktree_dirty=worktree_dirty,
+                               tracked_changes=tracked_status, log_content_sha256=log_hash,
+                               receipt_id=(receipt_info or {}).get('receipt', {}).get('receipt_id'))
             return {'schema_version': '1.2', 'kind': 'verify_result',
                     'status': status, 'verified': False, 'verification': None,
                     'reason': ('PASS 需要覆盖全部必达标准的 criterion evidence mapping；'

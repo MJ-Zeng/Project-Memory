@@ -1,0 +1,531 @@
+"""Human-oriented status and setup diagnostics derived from canonical records."""
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import importlib.util
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from . import __version__
+from .agent_contract import output_stats
+from .common import PMError, ensure_inside_repo, frontmatter, git_sha_optional, utc_now
+from .coordination import ACTIVE_RUN_STATUSES, iter_defects, iter_goals, iter_runs
+from .knowledge import audit, load_config
+from .timing import timing_report
+
+STATUS_SCHEMA = '1.0'
+STATUS_KIND = 'project_status_report'
+DOCTOR_SCHEMA = '1.0'
+DOCTOR_KIND = 'setup_doctor_report'
+
+
+def _shell_quote(value: str) -> str:
+    return subprocess.list2cmdline([value]) if os.name == 'nt' else shlex.quote(value)
+
+
+def _powershell_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _windows_needs_encoding(argv: list[str], *, python_env: bool = False,
+                           opaque_indexes: tuple[int, ...] = ()) -> bool:
+    command_values = [*argv, sys.executable] if python_env else argv
+    visible_values = [value for index, value in enumerate(command_values)
+                      if index not in opaque_indexes]
+    return any(re.search(r'[%!^&|<>()"\r\n]', arg) for arg in visible_values)
+
+
+def _command(argv: list[str], *, python_env: bool = False,
+             opaque_indexes: tuple[int, ...] = ()) -> str:
+    if os.name != 'nt':
+        assignment = f'PROJECT_MEMORY_PYTHON={shlex.quote(sys.executable)} ' if python_env else ''
+        return assignment + ' '.join(shlex.quote(arg) for arg in argv)
+    if not _windows_needs_encoding(argv, python_env=python_env,
+                                   opaque_indexes=opaque_indexes):
+        assignment = f'set "PROJECT_MEMORY_PYTHON={sys.executable}" && ' if python_env else ''
+        return assignment + ' '.join(_shell_quote(arg) for arg in argv)
+    lines = []
+    if python_env:
+        lines.append(f'$env:PROJECT_MEMORY_PYTHON = {_powershell_literal(sys.executable)}')
+    lines.append('& ' + ' '.join(_powershell_literal(arg) for arg in argv))
+    lines.append('exit $LASTEXITCODE')
+    encoded = base64.b64encode('\n'.join(lines).encode('utf-16le')).decode('ascii')
+    return ('powershell.exe -NoLogo -NoProfile -NonInteractive '
+            f'-EncodedCommand {encoded}')
+
+
+def _isolated_cli(root: Path, *args: str) -> str:
+    code = ('import sys;sys.path.insert(0,sys.argv[1]);from project_memory.cli import main;'
+            'raise SystemExit(main(sys.argv[2:]))')
+    return _command([sys.executable, '-I', '-P', '-c', code, str(root.resolve()), *args],
+                    python_env=True, opaque_indexes=(4,))
+
+
+def _native_launcher(root: Path) -> Path | None:
+    names = ('project-memory.cmd', 'project-memory') if os.name == 'nt' else ('project-memory',)
+    if not (root / '_project_memory_launcher.py').is_file():
+        return None
+    return next((root / 'bin' / name for name in names if (root / 'bin' / name).is_file()), None)
+
+
+def _distribution_cli(root: Path, *args: str) -> str:
+    launcher = _native_launcher(root)
+    if launcher is not None:
+        if os.name == 'nt' and _windows_needs_encoding(
+                [str(launcher.resolve()), *args], python_env=True):
+            return _isolated_cli(root, *args)
+        return _command([str(launcher.resolve()), *args], python_env=True)
+    return _isolated_cli(root, *args)
+
+
+def _cli_command(repo: Path, *args: str) -> str:
+    if shutil.which('project-memory'):
+        return _command(['project-memory', *args])
+    vendored = repo / '.project-memory/tooling/project_memory/__init__.py'
+    root = vendored.parent.parent if vendored.is_file() else Path(__file__).resolve().parent.parent
+    return _distribution_cli(root, *args)
+
+
+def _sync_command(repo: Path, *, write: bool) -> str:
+    target = str(repo.resolve())
+    args = ['sync-tooling', '--repo', target, *(['--write'] if write else [])]
+    if shutil.which('project-memory'):
+        return _command(['project-memory', *args])
+    if (repo / '.project-memory/tooling/project_memory/__init__.py').is_file() \
+            and _running_from_vendored(repo):
+        return ('请切换到新的分发目录或已安装的新 CLI 后运行 '
+                + _command(['project-memory', *args]))
+    return _distribution_cli(Path(__file__).resolve().parent.parent, *args)
+
+
+def _entry_action(entry: dict) -> str:
+    if not entry['configured']:
+        return '在 .project-memory/config.json 中设置 entry_doc，指向 current 状态文档'
+    if not entry['exists']:
+        return (f'创建入口文档 {entry["path"]}；完成实际核查后再补 status: current '
+                '与 last_verified_at')
+    return f'复核 {entry["path"]}；只有重新核对结论后才更新 last_verified_at'
+
+
+def _running_from_vendored(repo: Path) -> bool:
+    return Path(__file__).resolve().parent.parent == (repo / '.project-memory/tooling').resolve()
+
+
+def _date_or_none(value):
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r'(\d{4}-\d{2}-\d{2})', value.strip())
+    if not match:
+        return None
+    try:
+        return dt.date.fromisoformat(match.group(1))
+    except ValueError:
+        return None
+
+
+def _entry_state(repo: Path, config: dict) -> dict:
+    entry = config.get('entry_doc')
+    max_age = config.get('max_verified_age_days', 90)
+    state = {'configured': bool(entry), 'path': entry, 'exists': False,
+             'status': None, 'last_verified_at': None, 'age_days': None,
+             'fresh': False, 'problem': None}
+    if not entry:
+        state['problem'] = '未配置 entry_doc'
+        return state
+    try:
+        path = ensure_inside_repo(repo, repo / entry, '入口文档路径')
+    except PMError as exc:
+        state['problem'] = str(exc)
+        return state
+    if not path.is_file():
+        state['problem'] = '入口文档不存在'
+        return state
+    state['exists'] = True
+    try:
+        metadata, _ = frontmatter(path.read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, PMError) as exc:
+        state['problem'] = f'入口文档无法解析：{exc}'
+        return state
+    state['status'] = metadata.get('status')
+    state['last_verified_at'] = metadata.get('last_verified_at')
+    verified = _date_or_none(state['last_verified_at'])
+    if verified is None:
+        state['problem'] = '入口文档缺少合法的 last_verified_at'
+        return state
+    age_days = (dt.datetime.now(dt.timezone.utc).date() - verified).days
+    state['age_days'] = age_days
+    if state['status'] != 'current':
+        state['problem'] = f'入口文档状态是 {state["status"]!r}，不是 current'
+    elif age_days < 0:
+        state['problem'] = '入口文档核查日期晚于当前日期'
+    elif age_days > max_age:
+        state['problem'] = f'入口文档已 {age_days} 天未核查，超过 {max_age} 天上限'
+    else:
+        state['fresh'] = True
+    return state
+
+
+def _optional_string(record: dict, field: str, label: str) -> str | None:
+    value = record.get(field)
+    if value is not None and not isinstance(value, str):
+        raise PMError(f'{label}记录的 {field} 必须是字符串', code='INVALID_RECORD_FIELD',
+                      next_command='修复对应 JSON 记录的字段类型后重试')
+    return value
+
+
+def _active_executor_runs(runs: list[dict]) -> list[dict]:
+    active = []
+    for run in runs:
+        status = _optional_string(run, 'status', '执行')
+        role = _optional_string(run, 'role', '执行') or 'executor'
+        _optional_string(run, 'goal_id', '执行')
+        if role != 'verifier' and status in ACTIVE_RUN_STATUSES:
+            active.append(run)
+    return active
+
+
+def _goal_rows(repo: Path, runs: list[dict]) -> list[dict]:
+    active_goal_ids = {r.get('goal_id') for r in _active_executor_runs(runs)}
+    rows = []
+    for goal in iter_goals(repo):
+        status = _optional_string(goal, 'status', '目标')
+        if status not in {'proposed', 'approved', 'active', 'evaluating', 'blocked'}:
+            continue
+        goal_id = _optional_string(goal, 'id', '目标')
+        rows.append({
+            'id': goal_id, 'title': goal.get('title'), 'status': status,
+            'owner': goal.get('owner'), 'has_active_run': goal_id in active_goal_ids,
+            'waiting_for_execution': status in {'approved', 'active'}
+                                     and goal_id not in active_goal_ids,
+        })
+    rank = {'blocked': 0, 'active': 1, 'evaluating': 2, 'approved': 3, 'proposed': 4}
+    return sorted(rows, key=lambda g: (rank.get(g['status'], 9), str(g['id'])))
+
+
+def _next_actions(repo: Path, entry: dict, audit_report: dict, goals: list[dict],
+                  defects: list[dict], timing: dict, config_exists: bool,
+                  limit: int) -> list[str]:
+    actions = []
+    target = str(repo.resolve())
+    if not config_exists:
+        actions.append(_cli_command(repo, 'init', '--repo', target, '--install', 'both'))
+    if not entry['configured']:
+        actions.append(_entry_action(entry))
+    elif not entry['fresh']:
+        actions.append(_entry_action(entry))
+    if audit_report['counts']['high']:
+        actions.append(_cli_command(repo, 'audit', '--repo', target, '--scope', 'current',
+                                    '--fail-on', 'high'))
+    if defects:
+        actions.append(_cli_command(repo, 'defect', 'list', '--repo', target))
+    if timing['counts']['invalid']:
+        actions.append(_cli_command(repo, 'timing', 'report', '--repo', target))
+    proposed = [g for g in goals if g['status'] == 'proposed']
+    for goal in proposed[:max(0, limit - len(actions))]:
+        actions.append(
+            'proposed 目标需由有权限的人审核批准；批准后执行：'
+            + _cli_command(repo, 'goal', 'transition', '--repo', target,
+                           '--id', str(goal['id']), '--to', 'approved',
+                           '--approved-by', 'APPROVER_EMAIL'))
+    blocked = [g for g in goals if g['status'] == 'blocked']
+    for goal in blocked[:max(0, limit - len(actions))]:
+        actions.append(_cli_command(repo, 'goal', 'show', '--repo', target, '--id', str(goal['id'])))
+    waiting = [g for g in goals if g['waiting_for_execution']]
+    if waiting and len(actions) < limit:
+        actions.append('为已批准且没有活跃执行的目标明确任务，再启动或恢复执行')
+    if not timing['counts']['timed'] and len(actions) < limit:
+        actions.append(
+            '尚无计时收据：把 PROJECT_TEST_COMMAND 替换为项目测试命令，完成一次验证并生成收据：'
+            + _cli_command(repo, 'test-run', '--repo', target, '--command',
+                           'PROJECT_TEST_COMMAND', '--trusted')
+            + '；无 WSL2 隔离时显式改用 --allow-local-untrusted')
+    if not actions:
+        actions.append(_cli_command(repo, 'doctor', '--repo', target))
+    return actions[:limit]
+
+
+def status_report(repo: Path, config: dict | None = None, limit: int = 5) -> dict:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+        raise PMError('limit 必须是 1 到 20 之间的整数', code='INVALID_LIMIT',
+                      next_command=_cli_command(repo, 'status', '--repo', str(repo.resolve()),
+                                                '--limit', '5'))
+    ensure_inside_repo(repo, repo / '.project-memory', '项目记忆目录')
+    config_exists = (repo / '.project-memory/config.json').is_file()
+    cfg = config or load_config(repo)
+    entry = _entry_state(repo, cfg)
+    audit_report = audit(repo, cfg, allow_empty=True, scope='current')
+    runs = iter_runs(repo)
+    goals = _goal_rows(repo, runs)
+    defects = []
+    for defect in iter_defects(repo):
+        if _optional_string(defect, 'status', '缺陷') in {'open', 'fixed'}:
+            defects.append(defect)
+    severity_rank = {'high': 0, 'medium': 1, 'low': 2}
+    defects.sort(key=lambda item: (
+        severity_rank.get(item.get('severity') if isinstance(item.get('severity'), str) else '', 3),
+        str(item.get('defect_id'))))
+    active_runs = _active_executor_runs(runs)
+    run_rows = []
+    for run in active_runs:
+        git = run.get('git')
+        if git is not None and not isinstance(git, dict):
+            raise PMError('执行记录的 git 必须是对象', code='INVALID_RECORD_FIELD',
+                          next_command='修复对应 JSON 记录的 git 字段类型后重试')
+        run_rows.append({
+            'run_id': run.get('run_id'), 'task': run.get('task'), 'goal_id': run.get('goal_id'),
+            'status': run.get('status'), 'agent': run.get('agent'),
+            'head_sha': (git or {}).get('head_sha'),
+        })
+    timing = timing_report(repo, limit=limit)
+    severe_defects = [d for d in defects if d.get('severity') == 'high']
+    other_defects = [d for d in defects if d.get('severity') != 'high']
+    shown_defects = severe_defects + other_defects[:max(0, limit - len(severe_defects))]
+    blocked_goals = [g for g in goals if g['status'] == 'blocked']
+    needs_attention = (not entry['fresh'] or audit_report['counts']['high'] > 0
+                       or severe_defects or blocked_goals
+                       or timing['counts']['invalid'] > 0)
+    report = {
+        'schema_version': STATUS_SCHEMA,
+        'kind': STATUS_KIND,
+        'generated_at': utc_now(),
+        'overall': 'needs_attention' if needs_attention else 'no_blocking_signals',
+        'summary': {
+            'entry_fresh': entry['fresh'],
+            'active_goals': sum(g['status'] in {'active', 'evaluating'} for g in goals),
+            'proposed_goals': sum(g['status'] == 'proposed' for g in goals),
+            'approved_goals': sum(g['status'] == 'approved' for g in goals),
+            'blocked_goals': len(blocked_goals),
+            'active_runs': len(active_runs),
+            'open_or_fixed_defects': len(defects),
+            'audit_high': audit_report['counts']['high'],
+            'audit_medium': audit_report['counts']['medium'],
+            'audit_low': audit_report['counts']['low'],
+        },
+        'entry': entry,
+        'goals': goals[:limit],
+        'blocked_goals': blocked_goals[:limit],
+        'active_runs': run_rows[-limit:],
+        'defects': [{
+            'defect_id': d.get('defect_id'), 'task': d.get('task'),
+            'severity': d.get('severity'), 'status': d.get('status'),
+            'summary': d.get('summary'), 'file': d.get('file'),
+        } for d in shown_defects],
+        'audit': {
+            'counts': audit_report['counts'],
+            'docs_scanned': audit_report['docs_scanned'],
+            'findings': audit_report['findings'][:limit],
+        },
+        'verification_efficiency': {
+            'counts': timing['counts'],
+            'change_to_verification_seconds': timing['summary']['change_to_verification_seconds'],
+            'command_duration_seconds': timing['summary']['command_duration_seconds'],
+            'by_change_time_source': timing['by_change_time_source'],
+            'latest': timing['records'][0] if timing['records'] else None,
+        },
+        'next_actions': _next_actions(repo, entry, audit_report, goals, defects, timing,
+                                     config_exists, limit),
+        'evidence': [
+            {'path': '.project-memory/config.json', 'role': 'canonical 配置'},
+            {'path': entry['path'], 'role': '人类入口文档'} if entry['path'] else
+            {'path': '.project-memory/config.json', 'role': 'entry_doc 配置来源'},
+            {'path': '.project-memory/goals/', 'role': '目标记录'},
+            {'path': '.project-memory/runs/', 'role': '执行记录'},
+            {'path': '.project-memory/defects/', 'role': '缺陷记录'},
+            {'path': '.project-memory/receipts/', 'role': '执行收据与耗时'},
+        ],
+        'caveat': '这是只读汇总，不创建第二份事实，不证明测试语义、审批权威或目标达成；'
+                  'no_blocking_signals 只表示没有命中当前检查的阻塞信号。',
+    }
+    report['metrics'] = {
+        'entry_age_days': entry['age_days'],
+        'goals_waiting_for_execution': sum(g['waiting_for_execution'] for g in goals),
+        'failed_receipt_ratio': (timing['counts']['failed'] / timing['counts']['timed']
+                                 if timing['counts']['timed'] else None),
+        'context_budget': output_stats(report),
+    }
+    return report
+
+
+def _cell(value) -> str:
+    return str(value if value is not None else '-').replace('|', '\\|').replace('\n', ' ')
+
+
+def _seconds(value) -> str:
+    return '-' if value is None else f'{value:.3f}s'
+
+
+def status_markdown(report: dict) -> str:
+    summary = report['summary']
+    entry = report['entry']
+    timing = report['verification_efficiency']
+    lines = [
+        '# 项目状态', '',
+        f'> {report["generated_at"]}；总体信号：`{report["overall"]}`',
+        f'- 入口：`{entry["path"] or "未配置"}`；状态 `{entry["status"] or "未知"}`；'
+        f'新鲜度 {"正常" if entry["fresh"] else "需处理"}'
+        + (f'（{entry["age_days"]} 天未核查）' if entry['age_days'] is not None else ''),
+        f'- 目标：活跃 {summary["active_goals"]} / 待批准 {summary["proposed_goals"]} / '
+        f'已批准待执行 {summary["approved_goals"]}；'
+        f'阻塞 {summary["blocked_goals"]}；执行：活跃 {summary["active_runs"]}；'
+        f'缺陷：{summary["open_or_fixed_defects"]}；'
+        f'审计：high {summary["audit_high"]} / medium {summary["audit_medium"]} / low {summary["audit_low"]}',
+        '', '## 目标与推进',
+    ]
+    progressing = [goal for goal in report['goals'] if goal['status'] != 'blocked']
+    if progressing:
+        for goal in progressing:
+            run = '有活跃执行' if goal['has_active_run'] else '无活跃执行'
+            lines.append(f'- `{goal["id"]}` {goal["title"]} — {goal["status"]}，{goal["owner"]}，{run}')
+    elif summary['active_goals'] or summary['approved_goals'] or summary['proposed_goals']:
+        lines.append(
+            f'- 有 {summary["active_goals"]} 个活跃目标、{summary["proposed_goals"]} 个待批准目标、'
+            f'{summary["approved_goals"]} 个待执行目标，'
+            '但当前 --limit 列表被阻塞目标占满；调大 --limit 查看详情。')
+    else:
+        lines.append('- 没有 proposed/approved/active/evaluating 目标。')
+    lines.extend(['', '## 阻塞与风险'])
+    risks = []
+    if entry['problem']:
+        risks.append(entry['problem'])
+    risks.extend(
+        f'{goal["id"]} blocked：{goal["title"]}（负责人 {goal["owner"] or "未指定"}）'
+        for goal in report['blocked_goals'])
+    risks.extend(f'{d["defect_id"]}：{d["summary"]}' for d in report['defects'])
+    risks.extend(f'{f["severity"]} {f["code"]}：{f["message"]}' for f in report['audit']['findings']
+                 if f['severity'] == 'high')
+    lines.extend([f'- {_cell(item)}' for item in risks[:5]] or ['- 未命中高等级阻塞信号。'])
+    lines.extend(['', '## 下一步'])
+    lines.extend(f'{index}. {_cell(action)}' for index, action in enumerate(report['next_actions'], 1))
+    duration = timing['command_duration_seconds']
+    lines.extend([
+        '', '## 验证效率',
+        f'- 有效收据 {timing["counts"]["timed"]}；exit 0 {timing["counts"]["passed"]}；'
+        f'非 0 {timing["counts"]["failed"]}',
+    ])
+    source_labels = {'explicit': '显式改动→验证', 'commit': '提交→验证'}
+    for source, label in source_labels.items():
+        item = timing['by_change_time_source'].get(source)
+        if item is not None:
+            summary = item['change_to_verification_seconds']
+            lines.append(f'- {label}中位数 {_seconds(summary["median"] if summary else None)}')
+    lines.extend([
+        f'- 命令执行中位数 {_seconds(duration["median"] if duration else None)}',
+        '- exit 0 只表示命令返回 0，不单独证明测试语义或目标达成。',
+        '', report['caveat'], '',
+    ])
+    return '\n'.join(lines)
+
+
+def doctor_report(repo: Path) -> dict:
+    ensure_inside_repo(repo, repo / '.project-memory', '项目记忆目录')
+    started = time.perf_counter()
+    checks = []
+
+    def add(check_id, status, detail, next_command=None):
+        checks.append({'id': check_id, 'status': status, 'detail': detail,
+                       'next_command': next_command})
+
+    git_available = shutil.which('git') is not None
+    head = git_sha_optional(repo) if git_available else None
+    if not git_available:
+        add('git_head', 'warn', '未找到 git 可执行文件；Git 相关检查无法运行',
+            '安装 Git，并确保 git 在 PATH 中后重跑 doctor')
+    else:
+        add('git_head', 'pass' if head else 'warn',
+            f'HEAD {head}' if head else
+            '当前目录不是带 HEAD 提交的 Git 仓库；请检查 git status，只暂存明确允许的文件并提交基线',
+            None if head else ' && '.join(
+                _command(['git', '-C', str(repo.resolve()), command])
+                for command in ('init', 'status')))
+    cli_entry = shutil.which('project-memory')
+    add('cli_entry', 'pass' if cli_entry else 'warn',
+        f'PATH 中的 project-memory：{cli_entry}' if cli_entry else
+        'PATH 中没有 project-memory；仍可使用仓库分发的原生命令入口',
+        None)
+    target = str(repo.resolve())
+    config_path = repo / '.project-memory/config.json'
+    config_exists = config_path.is_file()
+    add('config', 'pass' if config_exists else 'fail',
+        '.project-memory/config.json 存在' if config_exists else '缺少 .project-memory/config.json',
+        None if config_exists else _cli_command(repo, 'init', '--repo', target, '--install', 'both'))
+    cfg = None
+    if config_exists:
+        try:
+            cfg = load_config(repo)
+            add('config_valid', 'pass', '配置字段与路径边界校验通过')
+        except PMError as exc:
+            add('config_valid', 'fail', str(exc),
+                '修复 .project-memory/config.json 的 JSON 语法、字段类型或路径边界后重试')
+    tooling = repo / '.project-memory/tooling/project_memory/__init__.py'
+    sync_detail = (f'先预览：{_sync_command(repo, write=False)}；审查差异后执行下一步写入命令。'
+                   '若当前 CLI 来自仓库内 vendored 副本，请改从新的分发目录或已安装的新 CLI 执行。')
+    if tooling.is_file():
+        try:
+            text = ensure_inside_repo(repo, tooling, '仓库内工具副本').read_text(encoding='utf-8')
+        except (OSError, UnicodeError, PMError) as exc:
+            add('tooling_version', 'warn', f'仓库内工具副本无法读取：{exc}；{sync_detail}',
+                _sync_command(repo, write=True))
+        else:
+            match = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", text)
+            vendored = match.group(1) if match else None
+            if vendored == __version__ and not _running_from_vendored(repo):
+                add('tooling_version', 'pass', f'仓库内工具版本 {vendored} 与 CLI 一致')
+            else:
+                detail = (f'仓库内工具版本 {vendored or "未知"}，CLI 为 {__version__}'
+                          if vendored != __version__ else '当前 CLI 来自仓库内 vendored 副本，不能自我同步')
+                add('tooling_version', 'warn', f'{detail}；{sync_detail}',
+                    _sync_command(repo, write=True))
+    else:
+        add('tooling_version', 'warn', f'仓库内没有 vendored CLI 副本；{sync_detail}',
+            _sync_command(repo, write=True))
+    pytest_available = importlib.util.find_spec('pytest') is not None
+    add('pytest', 'pass' if pytest_available else 'warn',
+        '当前解释器可以导入 pytest' if pytest_available else '当前解释器没有 pytest；只影响测试，不影响默认 CLI',
+        None if pytest_available else _command(
+            [sys.executable, '-m', 'pip', 'install', 'pytest==9.1.1']))
+    if cfg is not None:
+        entry = _entry_state(repo, cfg)
+        add('entry_doc', 'pass' if entry['fresh'] else 'fail',
+            entry['problem'] or f'{entry["path"]} 是 current，{entry["age_days"]} 天前核查',
+            None if entry['fresh'] else _entry_action(entry))
+        try:
+            audit_report = audit(repo, cfg, allow_empty=True, scope='current')
+            high = audit_report['counts']['high']
+            add('knowledge_audit', 'pass' if high == 0 else 'fail',
+                f'current 范围 high {high} / medium {audit_report["counts"]["medium"]} / low {audit_report["counts"]["low"]}',
+                None if high == 0 else _cli_command(repo, 'audit', '--repo', target, '--scope',
+                                                    'current', '--fail-on', 'high'))
+        except PMError as exc:
+            add('knowledge_audit', 'fail', str(exc),
+                _cli_command(repo, 'audit', '--repo', target, '--scope', 'current'))
+    status = 'fail' if any(c['status'] == 'fail' for c in checks) else (
+        'warn' if any(c['status'] == 'warn' for c in checks) else 'pass')
+    next_actions = []
+    for check in checks:
+        if check['status'] != 'pass' and check['next_command'] and check['next_command'] not in next_actions:
+            next_actions.append(check['next_command'])
+    return {
+        'schema_version': DOCTOR_SCHEMA, 'kind': DOCTOR_KIND,
+        'generated_at': utc_now(), 'status': status, 'checks': checks,
+        'next_actions': next_actions or [_cli_command(repo, 'status', '--repo', target)],
+        'duration_seconds': round(time.perf_counter() - started, 6),
+        'caveat': 'doctor 只检查本机配置、入口和工具副本，不执行测试，不证明项目正确或审批有效。',
+    }
+
+
+def doctor_markdown(report: dict) -> str:
+    lines = ['# 安装与接入自检', '', f'> 结果：`{report["status"]}`；耗时 {report["duration_seconds"]:.3f}s', '',
+             '| 检查 | 结果 | 说明 |', '|---|---|---|']
+    for check in report['checks']:
+        lines.append(f'| {_cell(check["id"])} | {check["status"]} | {_cell(check["detail"])} |')
+    lines.extend(['', '## 下一步'])
+    lines.extend(f'{index}. {_cell(action)}' for index, action in enumerate(report['next_actions'], 1))
+    lines.extend(['', report['caveat'], ''])
+    return '\n'.join(lines)

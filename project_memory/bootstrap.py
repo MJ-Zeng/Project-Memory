@@ -90,11 +90,14 @@ def _docs_root(value: str) -> str:
     return root
 
 
-def _tooling_is_git_ignored(repo: Path) -> bool:
-    """True when the host repository's ignore rules exclude the copied tooling."""
+def _tooling_is_git_ignored(repo: Path) -> bool | None:
+    """True/False for ignore status, or None when Git cannot be invoked."""
     probe = '.project-memory/tooling/project_memory/__init__.py'
-    proc = subprocess.run(['git', '-C', str(repo), 'check-ignore', '-q', probe],
-                          capture_output=True, text=True)
+    try:
+        proc = subprocess.run(['git', '-C', str(repo), 'check-ignore', '-q', probe],
+                              capture_output=True, text=True)
+    except OSError:
+        return None
     return proc.returncode == 0
 
 
@@ -106,6 +109,13 @@ def sync_tooling(repo: Path, write: bool = False) -> dict:
     """
     pairs = ((TOOL_ROOT / 'project_memory', repo / '.project-memory' / 'tooling' / 'project_memory'),
              (SKILL_SOURCE, repo / '.project-memory' / 'tooling' / 'skill' / 'project-memory'))
+    for source, target in pairs:
+        if source.resolve() == target.resolve():
+            raise PMError(
+                '工具源目录与仓库内目标相同，拒绝自我同步；'
+                '请从新的分发目录或已安装的新 CLI 执行 sync-tooling',
+                code='TOOLING_SOURCE_EQUALS_TARGET',
+                next_command='切换到新的分发目录后运行 sync-tooling --repo <目标仓库> --write')
     added, changed, extra, written = [], [], [], []
     unchanged = 0
     expected = set()
@@ -218,7 +228,8 @@ jobs:
         with:
           persist-credentials: false
       - name: 审计当前知识
-        run: PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo . --scope current --fail-on high
+        run: >-
+          python3 -I -P -c "import sys; sys.path.insert(0, sys.argv.pop(1)); from project_memory.cli import main; raise SystemExit(main(sys.argv[1:]))" .project-memory/tooling audit --repo . --scope current --fail-on high
 ''',
             f'{root}/INDEX.md': md_header({'id': 'DOC-INDEX', 'kind': 'canonical', 'title': '知识索引', 'status': 'current', 'owner': 'team', 'updated_at': today()}) + '# 知识索引\n\n- [当前状态](CURRENT_STATE.md)\n- [架构](architecture/overview.md)\n- [决策](decisions/README.md)\n',
             f'{root}/CURRENT_STATE.md': md_header({'id': 'DOC-STATE', 'kind': 'canonical', 'title': '当前项目状态', 'status': 'current', 'owner': 'team', 'updated_at': today()}) + CURRENT_STATE_BODY,
@@ -247,9 +258,14 @@ jobs:
         manual_actions.insert(1, '填写生成的 CURRENT_STATE.md，核对之后在 frontmatter 补上 last_verified_at。')
     else:
         manual_actions.insert(1, 'overlay 不生成入口文档：补一篇 status 为 current、带 last_verified_at 的当前状态文档，然后在 .project-memory/config.json 设置 entry_doc。')
-    if profile == 'full' and _tooling_is_git_ignored(repo):
-        manual_actions.append('.project-memory/tooling 被 Git 忽略：生成的 CI 用 PYTHONPATH=.project-memory/tooling '
-                              '取不到这份副本，需要在 runner 上先安装本项目，或取消忽略并提交 tooling。')
+    if profile == 'full':
+        ignored = _tooling_is_git_ignored(repo)
+        if ignored is None:
+            manual_actions.append('无法调用 Git：离线初始化已完成，但生成的 CI 工作流需要 Git 检出；'
+                                  '在安装 Git 的 runner 上使用，或暂时不要启用该工作流。')
+        elif ignored:
+            manual_actions.append('.project-memory/tooling 被 Git 忽略：生成的 CI 取不到这份离线副本，'
+                                  '需要在 runner 上先安装本项目，或取消忽略并提交 tooling。')
     return {
         'schema_version': '1.1',
         'kind': 'init_report',

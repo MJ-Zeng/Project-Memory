@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -24,7 +25,16 @@ except ImportError:
     msvcrt = None
 
 class PMError(Exception):
-    pass
+    def __init__(self, message: str, *, code: str = 'PM_ERROR',
+                 next_command: str | None = None, details: dict | None = None):
+        super().__init__(message)
+        self.code = code
+        self.next_command = next_command
+        self.details = details or {}
+
+    def as_dict(self) -> dict:
+        return {'code': self.code, 'message': str(self),
+                'next_command': self.next_command, 'details': self.details}
 
 
 def today() -> str:
@@ -38,20 +48,32 @@ def utc_now() -> str:
 def require_repo(root: Path) -> Path:
     root = root.expanduser().resolve()
     if not root.is_dir():
-        raise PMError(f'仓库目录不存在：{root}')
+        raise PMError(f'仓库目录不存在：{root}', code='REPO_NOT_FOUND',
+                      next_command='创建该目录，或把 --repo 指向一个已有目录')
     return root
 
 
 def git_sha_optional(repo: Path) -> str | None:
     """Return HEAD for a working Git repo, or None for a plain workspace."""
-    p = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+    try:
+        p = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
     return p.stdout.strip() if p.returncode == 0 else None
 
 
 def git_sha(repo: Path) -> str:
     sha = git_sha_optional(repo)
     if not sha:
-        raise PMError('当前目录不是带 HEAD 提交的 Git 仓库；请指定有效的已提交仓库')
+        target = str(repo.resolve())
+        commands = [['git', '-C', target, 'init'], ['git', '-C', target, 'status']]
+        next_command = ' && '.join(subprocess.list2cmdline(command) if os.name == 'nt'
+                                   else shlex.join(command) for command in commands)
+        raise PMError('当前目录不是带 HEAD 提交的 Git 仓库；请先初始化并检查 git status，'
+                      '再只暂存明确允许的文件并提交基线',
+                      code='GIT_HEAD_REQUIRED',
+                      next_command=next_command)
     return sha
 
 
@@ -73,7 +95,8 @@ def safe_json(path: Path):
     try:
         return json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as e:
-        raise PMError(f'无法读取 JSON {path}：{e}') from e
+        raise PMError(f'无法读取 JSON {path}：{e}', code='JSON_READ_FAILED',
+                      next_command='检查文件存在、UTF-8 编码和 JSON 语法后重试') from e
 
 
 def json_text(obj) -> str:

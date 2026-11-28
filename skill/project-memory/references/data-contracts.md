@@ -81,13 +81,14 @@ pass 验证必须提供 `--criterion-evidence` JSON（模板见 `assets/criterio
 | `evidence_exit_code` | 本地执行证据必须有整数退出码；`passed` 时必须是 0 |
 | `execution_status` | `passed`、`failed`、`error`、`not_run` 或 `unknown` |
 | `coverage_claim` | 说明该检查覆盖标准的哪一部分；只是声明，不是证明 |
-| `coverage_review_status` | `confirmed` 才能用于 pass；由独立 verifier 复核，但仍属 Agent 声明 |
+| `coverage_review_status` | `confirmed`、`human_confirmed`、`unconfirmed`、`rejected` 或 `not_reviewed`；调用者可用 `human_confirmed` 声明人工复核，但两者都只是调用者声明 |
+| `coverage_review_ref` | 可选字符串，用于指向人工复核声明来源；不构成签名或正式信任 |
 | `independent_verifier` | 必须等于 verifier run 的 agent；与被验证执行的 agent 相同且 model/session 也相同时拒绝 |
 | `verification_result` | `pass`、`fail` 或 `inconclusive`；pass 验证中必须是 `pass` |
 
 映射必须覆盖全部必达标准并绑定同一个 `target_commit_sha`。字段齐全但 coverage 未确认时返回 `INSUFFICIENT_EVIDENCE`；只覆盖部分标准时返回 `PARTIAL_COVERAGE`；存在未关闭 high 缺陷时返回 `BLOCKED_BY_DEFECT`。这些状态都不会写 pass 记录，也不会把执行置为 `verified`。
 
-CLI 不能判断测试与标准的语义相关性；`coverage_claim` 中的关键词相似度不算覆盖证据。确认覆盖必须由独立 verifier 明确写出 `coverage_review_status=confirmed`，并接受人工复核。
+`confirmed` 与 `human_confirmed` 都只是调用者声明：前者是独立 verifier 的覆盖复核声明，后者可附 `coverage_review_ref` 声明人工复核来源。二者都不会让本地记录自动获得正式信任；正式信任仍需仓库外受保护来源对验证记录做分离签名并验签通过，且不替代独立验证与人工审批。
 
 ### Goal 状态
 
@@ -218,7 +219,7 @@ CLI 的 `verify --evidence-level` 接受 `agent_claimed` 与 `locally_observed`�
 - `current_head_sha` 与 `target_head_sha` 不同时 `stale=true`，不能给出 pass。
 - `--expected-sha` 必须等于被验证执行的 head。
 - 有 high 级 finding 时不能 pass。
-- pass 必须提供 `criterion_evidence`，覆盖全部必达标准，且每条映射 `evidence_matched=true`、`coverage_review_status=confirmed`、`target_commit_sha=target_head_sha`、`criterion_description` 与 Goal 标准一致。
+- pass 必须提供 `criterion_evidence`，覆盖全部必达标准，且每条映射绑定同一个 `target_commit_sha=target_head_sha`、`criterion_description` 与 Goal 标准一致。`coverage_review_status=confirmed` 或 `human_confirmed` 仍只是调用者声明；本地不会据此自动信任或把执行置为 `verified`，正式信任仍需分离签名。
 - 存在未关闭 high 缺陷（且未在本次 `--resolves-defect` 中处理）时返回 `BLOCKED_BY_DEFECT`。
 - 只有日志和退出码、但没有 criterion 映射时返回 `INSUFFICIENT_EVIDENCE`；只覆盖部分标准时返回 `PARTIAL_COVERAGE`。
 - `verified = (verdict == pass) and (evidence_level != agent_claimed) and not stale and mapping_status == complete and no high findings and authority.trusted`。
@@ -300,6 +301,24 @@ CLI 的 `verify --evidence-level` 接受 `agent_claimed` 与 `locally_observed`�
 - accepted ADR 未关联。
 
 对账报告是建议，不是授权，也不自动改 canonical 文档。
+
+## 验证耗时
+
+新执行收据的 `timing` 必填：`change_started_at`、`change_time_source`（`commit` / `explicit`）、`measured_finished_at`、`change_to_verification_seconds`、`command_duration_seconds`。旧收据可以没有 `timing`，只会计入 `legacy_without_timing`，不进入耗时统计。两个时长必须是非负有限数，起止时间与改动到验证时长差不得超过 0.01 秒。默认起点是被验证提交的 committer timestamp；`--changed-at` 必须提供带时区且不晚于当前时间的 ISO 8601 时间。
+
+`timing report` 返回 `schema_version: "1.0"`、`kind: "verification_timing_report"`、`definition`、`counts`、`summary`、`by_command`、`by_change_time_source`、`records`、`invalid`、`caveat`。`counts` 区分 `receipt_files`、`timed`、`legacy_without_timing`、`invalid`、`passed`、`failed`；`passed`/`failed` 仅按 `exit_code == 0` / 非 0 分类，不单独证明测试语义或目标达成。每个统计组包含 `count`、`min`、`median`、`mean`、`p90`、`max`；P90 使用 nearest-rank。`records` 受 `--limit`（1–1000）限制，`by_command`、`by_change_time_source`、`invalid` 与汇总始终覆盖全部有效收据。总体汇总混合不同改动起点来源；比较效率时应使用 `by_change_time_source`，不能把提交年龄当作命令执行耗时。耗时是效率指标，不重新证明收据、快照、测试语义或审批权威。
+
+## 状态、自检与输出契约
+
+`status --format json` 返回 `schema_version: "1.0"`、`kind: "project_status_report"`。主要字段：`overall`（`needs_attention` / `no_blocking_signals`）、`summary`、`entry`、`goals`、`active_runs`、`defects`、`audit`、`verification_efficiency`、`next_actions`、`evidence`、`metrics`、`caveat`。列表受 `--limit`（1–20）限制；汇总计数和下一步基于完整派生数据，不因展示截断而改变。若阻塞目标占满 `goals`，Markdown 必须提示仍有活跃或待执行目标，不能误报“没有正在推进”。`metrics.context_budget` 是字符数与 `characters / 4` 向上取整的 token 估算，不是模型分词结果。
+
+`doctor --format json` 返回 `schema_version: "1.0"`、`kind: "setup_doctor_report"`、`status`（`pass` / `warn` / `fail`）、`checks`、`next_actions`、`duration_seconds`、`caveat`。每个 check 有 `id`、`status`、`detail`、`next_command`。这两个视图都是只读派生报告，不是新的权威存储；退出码 0 只表示报告生成成功。
+
+根选项 `--response-profile compact` 在发生截断时加入 `_compact`：`schema_version`、`lossy: true`、`lists_truncated`、`strings_truncated`、`items_removed`、`policy`。默认普通列表最多 8 项、字符串最多 800 字符；`next_actions`、`blockers`、`warnings`、`manual_actions` 至少保留 20 项。`caveat` 是字符串，不适用列表保护。消费方必须显式处理有损结果。
+
+`--json-errors` 写 stderr 的对象包含 `code`、`message`、`next_command`、`details`，同时适用于 `PMError` 与 argparse 参数错误。参数错误使用 `INVALID_ARGUMENTS`，退出码 2；`INVALID_LIMIT` 使用退出码 1。`test-run` 在命令实际执行并写出收据后返回 `receipt.exit_code`；预检或启动失败仍返回 3，且不写收据。其他常见代码：`REPO_NOT_FOUND`、`GIT_HEAD_REQUIRED`、`JSON_READ_FAILED`、`TASK_SOURCE_REQUIRED`、`INVALID_TOP_K`、`SEMANTIC_MODEL_REQUIRED`、`INCOMPLETE_TEST_EVIDENCE`。
+
+MCP `mcp --repo .` 使用 stdio 换行分隔 JSON-RPC 2.0，只提供 `project_status`、`project_search`、`verification_timing`。工具结果使用 MCP `content` 文本承载上述 JSON；工具级失败为 `isError: true`，协议错误使用 JSON-RPC 错误对象。三个工具的非法 `limit` 都返回 `INVALID_LIMIT`，退出码约定不改变 stdio 协议错误结构。没有写入、命令执行、审批或合并工具。
 
 ## 任务状态
 

@@ -2,6 +2,22 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；版本号从 1.0.0 起表示本试点的首个发布门槛。历史以 Git 提交为准。
 
+## [Unreleased]
+
+### 新增
+
+- `test-run` 收据记录改动到验证耗时与 monotonic 命令执行时长；默认以被验证提交的 committer timestamp 为起点，也可用 `--changed-at` 显式指定。新增只读 `timing report`，汇总 JSON/Markdown 耗时指标并分流旧格式与无效收据。
+- 新增只读 `status` 与 `doctor`：从 canonical 记录派生一屏阻塞、下一步、入口新鲜度、验证效率和接入自检，不建立第二份事实，也不自动修复或执行测试。
+- 新增可选 `--response-profile compact` 与 `--json-errors`，为 Agent 提供明确标注的有损输出预算和结构化错误恢复信息；默认 `full` 与既有人类错误格式保持不变。
+- 新增可选 stdio MCP 适配器 `mcp`，只开放状态、词法检索和验证耗时三个只读工具，不提供写入、命令执行、审批或合并能力。
+
+### 修复
+
+- 状态、耗时与 MCP 读取在 Windows GBK stdin、目录联接或配置文件链接越界、畸形记录、极端数值、Git 缺失和时区排序场景下失败关闭或保持服务可用；MCP 单个请求异常不再终止服务；入口核查日期只接受完整 `YYYY-MM-DD`，避免把带时间的非法值误判为新鲜。
+- 产品与 Agent 契约收口：MCP 工具错误保留结构化 `PMError`，检索条数限制不再截掉条内证据，耗时 `limit` 只限制最近记录而不截断 `by_command`、`invalid` 与汇总；blocked Goal 的恢复动作、详情上限和总数保持一致，展示上限挤出活跃目标时 Markdown 明确提示；离线恢复命令改用当前解释器绝对路径与隔离式 vendored 启动，不再依赖裸 `python` 或 `PYTHONPATH`，vendored 自我同步改为切换新分发目录的提示；`sync-tooling` 拒绝源目录与目标目录相同。
+- 首次使用与恢复路径：恢复动作固定指向请求的绝对仓库路径并优先复用原生启动器，含空格路径与从其他目录执行已实测；不再建议 `git add .`，区分 Git 缺失和无 HEAD；`--json-errors` 同时覆盖参数错误（`INVALID_ARGUMENTS`），状态非法 `limit` 给出 `INVALID_LIMIT`；批准目标和入口核查提示消除歧义，文档与初始化生成的 CI 统一使用受信启动器或隔离加载；Git 恢复命令固定目标仓库，Skill 的 `pm.sh` 忽略宿主 `PYTHONPATH`，错误退出码与教程目录顺序已和真实行为对齐。
+- `test-run` 在收据写出后返回被验证命令的真实退出码；sdist 补齐 `.agents` Skill 镜像，解包后的镜像一致性与安装冒烟不再因漏打包失败。
+
 ## [1.2.1] — 2026-11-10（已发布：Tag `v1.2.1`、GitHub Release 与 6 枚公开制品）
 
 本版把 `v1.2.0` 之后进入 `dev/v1.0` 的治理收口、发布后文档对齐与受信启动器修复打包发布。核心是**已公开的 `v1.2.0` 制品在 Windows 默认 PATH 下会静默失败**：`bin/project-memory` 选中 Microsoft Store 占位别名时无任何输出地退出 49，而 README 正是让用户走这个入口。`v1.2.0` 的 tag 与 6 枚制品不移动、不重发，修复随本版发布。发布事实：annotated tag `v1.2.1`（对象 `4ab9b13f9c89cf9c565940ba7382f8f02cfa4cc1`）指向合并提交 `42d1ac9d7265a91fd0f1c68ccf0677ae0481fb48`，触发 release run `42938393414`，GitHub Release id 441130082 于 2026-11-11T01:27:42Z 公开，挂 6 枚资产；制品哈希、来源证明复核与端到端实测逐条记在 `docs/CURRENT_STATE.md`。抬头日期 `2026-11-10` 是发布内容合入主线之日，打 tag 与公开 Release 在 2026-11-11。

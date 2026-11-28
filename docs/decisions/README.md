@@ -19,4 +19,4 @@ Accepted 决策需要可审计的人工审查；approved_by 必须指向或写�
 | [ADR-0007](ADR-0007-audit-integrity.md) | 审计账本与 Goal 状态的可验证性（B4） | accepted | 审计账本按 head 提交请求与附加，Goal 状态转换留下可复核的记录 |
 | [ADR-0008](ADR-0008-anchor-lifecycle.md) | 信任锚生命周期（有效期、吊销、指纹）与审批的仓库身份复检 | accepted | 锚的有效期、吊销列表与指纹只在仓库外配置里可信，读取时复检仓库身份 |
 
-需要复核状态时重跑：`python3 -m project_memory reconcile --repo . --format markdown`（其中包含 accepted ADR 是否与目标关联的检查）与 `python3 -m project_memory search --repo . '<主题>'`（检索决策正文）。
+需要复核状态时重跑：`project-memory reconcile --repo . --format markdown`（其中包含 accepted ADR 是否与目标关联的检查）与 `project-memory search --repo . '<主题>'`（检索决策正文）。

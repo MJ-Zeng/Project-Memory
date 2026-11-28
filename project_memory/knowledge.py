@@ -109,6 +109,7 @@ def load_config(repo: Path) -> dict:
     """Read .project-memory/config.json; missing config keeps the docs/ default."""
     cfg = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULT_CONFIG.items()}
     path = repo / '.project-memory/config.json'
+    ensure_inside_repo(repo, path, '配置文件')
     if path.exists():
         data = safe_json(path)
         if not isinstance(data, dict):

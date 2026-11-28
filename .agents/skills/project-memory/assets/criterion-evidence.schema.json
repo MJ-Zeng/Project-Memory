@@ -48,8 +48,9 @@
           },
           "coverage_claim": {"type": "string", "minLength": 1},
           "coverage_review_status": {
-            "enum": ["confirmed", "unconfirmed", "rejected", "not_reviewed"]
+            "enum": ["confirmed", "human_confirmed", "unconfirmed", "rejected", "not_reviewed"]
           },
+          "coverage_review_ref": {"type": "string"},
           "independent_verifier": {"type": "string", "minLength": 1},
           "verification_result": {
             "enum": ["pass", "fail", "inconclusive"]

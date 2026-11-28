@@ -146,8 +146,9 @@ class B5BTest(unittest.TestCase):
         result2 = _cli(self.repo, 'test-run', '--command', host_cmd,
                        '--commit', self.base, '--trusted', '--agent', 'b5b-test',
                        timeout=600)
-        self.assertEqual(result2.returncode, 0, result2.stdout + result2.stderr)
+        self.assertEqual(result2.returncode, 1, result2.stdout + result2.stderr)
         payload2 = json.loads(result2.stdout)
+        self.assertEqual(payload2['receipt']['exit_code'], result2.returncode)
         self.assertFalse(self.marker.exists(), 'trusted 模式下宿主 marker 不得出现')
         log2 = (self.repo / payload2['receipt']['log_path']).read_text(encoding='utf-8')
         self.assertIn('marker-write-failed', log2,

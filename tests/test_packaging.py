@@ -68,7 +68,7 @@ class DistributionInputsTest(unittest.TestCase):
         manifest = (REPO / 'MANIFEST.in').read_text(encoding='utf-8')
         for entry in ('recursive-include skill *', 'recursive-include tests *.py',
                       'recursive-include fixtures', 'recursive-include examples',
-                      'recursive-include .github *',
+                      'recursive-include .github *', 'recursive-include .agents *',
                       'recursive-include bin *', 'setup.py'):
             self.assertIn(entry, manifest, f'sdist 缺少 {entry}，从 sdist 构建或跑测试会失败')
 

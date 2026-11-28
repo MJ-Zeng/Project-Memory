@@ -2,7 +2,7 @@
 from __future__ import annotations
 import re
 from pathlib import Path
-from .common import PMError, git_sha_optional, json_text, path_component, safe_json, utc_now, validate_identifier, write_new
+from .common import PMError, ensure_inside_repo, git_sha_optional, json_text, path_component, record_lock, safe_json, utc_now, validate_identifier, write_new
 from .graph import build_graph, lexical_search, visible
 from .knowledge import audit, load_config, log_problem
 
@@ -105,12 +105,15 @@ def handoff(repo: Path, task: str | int, agent: str, run_id: str, completed: lis
             if key in metadata:
                 record[key] = metadata[key]
     path = (store_root or repo / '.project-memory' / 'handoffs') / path_component(task_id) / (run_id + '.json')
-    if not write_new(path, json_text(record)):
-        existing = safe_json(path)
-        identity = ('schema_version', 'kind', 'task', 'agent', 'run_id', 'base_sha', 'completed', 'remaining', 'blockers', 'evidence', 'status') + HANDOFF_METADATA_KEYS
-        if any(existing.get(k) != record.get(k) for k in identity):
-            raise PMError(f'run_id 已存在且内容不同：{path}')
-        record = existing
+    if store_root is None:
+        ensure_inside_repo(repo, path, '交接记录路径')
+    with record_lock(path, label='交接记录'):
+        if not write_new(path, json_text(record)):
+            existing = safe_json(path)
+            identity = ('schema_version', 'kind', 'task', 'agent', 'run_id', 'base_sha', 'completed', 'remaining', 'blockers', 'evidence', 'status') + HANDOFF_METADATA_KEYS
+            if any(existing.get(k) != record.get(k) for k in identity):
+                raise PMError(f'run_id 已存在且内容不同：{path}')
+            record = existing
     try:
         record['stored_at'] = path.resolve().relative_to(repo.resolve()).as_posix()
     except ValueError:

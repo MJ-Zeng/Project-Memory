@@ -57,14 +57,14 @@ evidence 文档使用 `## 记录`、`## 来源与采集方式`、`## 可复现�
 ## 生成文档骨架
 
 ```bash
-python3 -m project_memory new-doc --repo . \
+project-memory new-doc --repo . \
   --id DOC-CACHE-001 --title '缓存口径' \
   --kind canonical --status draft \
   --owner backend-team --path docs/topics/cache.md --issue 325
 ```
 
 ```bash
-python3 -m project_memory new-doc --repo . \
+project-memory new-doc --repo . \
   --id EVID-CACHE-2026-10 --title '缓存基准原始记录' \
   --kind evidence --status evidence \
   --owner backend-team --path docs/evidence/cache-2026-10.md
