@@ -4,7 +4,7 @@ kind: "canonical"
 title: "教程与工作流"
 status: "current"
 owner: "MJ-Zeng"
-updated_at: "2026-11-11"
+updated_at: "2026-11-28"
 last_verified_at: "2026-11-08"
 ---
 
@@ -73,7 +73,7 @@ Windows cmd 的对应设置见 [README](../README.md#快速开始)。**下文统
 
 `--install both` 会把 Skill 放进目标仓库的 `.agents/skills/project-memory/` 和 `.claude/skills/project-memory/`，同时把可离线运行的 CLI 复制到 `.project-memory/tooling/`。初始化只创建缺失文件，不覆盖、不提交、不推送。
 
-返回的 `init_report` 里有四项值得看：
+返回的 JSON（`kind` 为 `init_report`，字段在顶层）里有四项值得看：
 
 - `created`：新建了哪些文件。
 - `skipped_existing`：因已存在而跳过的文件。这不是错误。
@@ -283,7 +283,7 @@ project-memory init --repo /path/to/workspace --install none --profile overlay \
 
 ---
 
-## 3. 八个命令
+## 3. 核心八命令与扩展命令
 
 `status` 和 `doctor` 默认输出 Markdown；`timing report` 和 `reconcile` 默认输出 JSON。需要保存时加 `--output FILE`；`handoff` 用 `--store` 控制目录。公共参数 `--repo` 默认当前目录。
 
@@ -401,6 +401,28 @@ project-memory search \
 ```
 
 它不会自动下载模型，也不会把私有文档发给第三方嵌入服务。
+
+### 3.9 其余命令
+
+上面八个是日常任务流的核心。CLI 还提供以下命令（一句话口径来自 `project-memory --help`，详细用法见 [OPERATIONS](OPERATIONS.zh-CN.md) 与 [README](../README.md)）：
+
+| 命令 | 作用 |
+|---|---|
+| `status` | 一屏汇总当前状态、阻塞、下一步与验证耗时（只读） |
+| `doctor` | 检查安装、配置、入口文档和仓库内工具副本，给出恢复动作（只读） |
+| `test-run` | 在不可变提交快照中执行命令并生成执行收据 |
+| `timing report` | 统计执行收据中的改动到验证耗时（只读） |
+| `verify` | 独立验证记录；验证者不能是被验证的执行 |
+| `goal` | 目标记忆：成功标准、证据与状态转换 |
+| `run` | Agent 执行记忆：启动、检查点、恢复、结束 |
+| `defect` | 缺陷记录与修复状态 |
+| `approval` | 签名审批事件：请求、外部签名、附加与验签 |
+| `evidence` | 签名证据清单：请求、外部签名、附加与验签 |
+| `reconcile` | 对账 Goal、执行、验证、缺陷、ADR 与当前文档 |
+| `sync-tooling` | 刷新仓库内 vendored 工具；默认只预览，`--write` 才写 |
+| `mcp` | 启动只读 MCP stdio 服务：状态、词法检索、验证耗时 |
+
+本地 `verify` 以退出码 2 结束并记录 `MANUAL_REVIEW_REQUIRED` 是正确结果，不是故障；`achieved` 与 `VERIFIED` 需要仓库外受保护信任锚，单用户主机上不可达。
 
 ---
 
@@ -677,48 +699,28 @@ audit --scope current --fail-on high
 
 ---
 
-## 11. 发布前检查
+## 11. 发布状态与仍缺的事
 
-这份分发目前是内部可用 beta，还不是成熟产品。对外发布前，至少确认下面这些。
+分发已正式发布：Tag、GitHub Release、公开制品与构建来源证明、双平台 CI 必需检查、签名审批门禁都已就位。当前发布基线与逐条事实只写在 [CURRENT_STATE.md](CURRENT_STATE.md)，本文不复述版本号。下面是仍然成立的缺口，对外表述时不要越过它们：
 
-### 代码与测试
-
-- [ ] 在干净环境跑 `python3 -m unittest discover -s tests -v`，记录解释器版本和耗时。
-- [ ] 补测 Python 3.11。当前证据只覆盖 3.12。
-- [ ] 构建 wheel，在全新虚拟环境安装，跑一次 `project-memory --help` 和 `init`。
-- [ ] 确认 demo、快照和测试夹具里没有绝对私有路径、Token 或内部仓库名。
-
-### 文档
-
-- [ ] README、教程、架构、操作手册对同一行为的描述一致。
-- [ ] 明确写出不做什么：不自动批准、不自动关闭、不推送、不判断语义冲突。
-- [ ] 提供真实的端到端输出，不只写“已测试”。
-- [ ] 教程里的命令逐条复制执行过。
-
-### 仓库工程
-
-- [ ] 选择 LICENSE。当前分发没有许可证文件。
-- [ ] 初始化 Git，确定默认分支，写 `.gitattributes` 统一换行。
-- [ ] 决定版本和发布方式。`pyproject.toml` 有版本字段，但没有变更记录和升级策略。
-- [ ] 建立远程、分支保护和必需 CI；发布账号使用最小权限。
-- [ ] 打 tag 前确认 `skill/` 与 `.project-memory/tooling/` 的同步方式，避免两份副本漂移。
-
-### 对外表述
-
-- [ ] 标注 beta 和已知限制，不宣称“生产级授权或知识服务”。
-- [ ] 说明 schema 只做解析，没有做实例校验。
-- [ ] 说明没有真实 GitHub 或 CI 审批证据，`--reviewed-by` 只是声明。
-- [ ] 说明跨进程并发和断电恢复没有验证。
-- [ ] 说明语义检索需要本地模型，默认只保证词法检索。
+- [ ] 选择 LICENSE。当前分发仍没有许可证文件。
+- [ ] 补测 Python 3.11。现有测试证据覆盖 3.12（本机与 CI）。
+- [ ] 断电与崩溃恢复没有实测证据；写入的 no-clobber 语义有测试，掉电没有。
+- [ ] 语义检索没有在真实模型上验证；默认只保证词法检索。
+- [ ] JSON Schema 只作为契约文档被解析，没有对生成记录做实例校验。
+- [ ] 批准是否来自独立真人不由工具证明：`approved_by` 是邮箱声明（`claimed_unverified`）；签名审批证明锚持有者认可该提交，不证明人的独立性。
+- [ ] 跨模型接续实验没有完成；真实实验只验证过同一模型的独立会话。
 
 ---
 
 ## 12. 已知限制
 
+逐条现状与发布事实以 [CURRENT_STATE.md](CURRENT_STATE.md) 为准；本节只列使用层面的边界。
+
 - 审计查结构，不查语义矛盾。两篇措辞不同但结论冲突的文档，仍然要人读。
 - JSON Schema 目前只作为契约文档被解析，没有对生成记录做 Draft 2020-12 实例校验。
-- 没有在线验证真实 GitHub Issue、PR、CI 或审批。快照和声明都标为未验证。
-- 并发只测过同进程线程。多进程、多机器和崩溃恢复没有证据。
+- CLI 不在线核验 GitHub Issue、PR 或 CI；快照和声明标为未验证。审批记录可本地验签（`approval verify`），但信任锚对当前进程可写时一律拒绝信任，本地验证最多 `MANUAL_REVIEW_REQUIRED`。
+- 跨进程记录锁与写入前仓库边界检查已有回归测试（含 POSIX fork 继承）；它们是同用户进程间的防误用边界，不是对抗恶意本地进程的密码学边界。多机器协调与断电恢复没有证据。
 - 语义检索没有在真实模型上验证。默认词法检索对长文档和同义词的处理有限。
 - 不提供向量库、组织级知识图谱，也不自动写回 Issue 或 PR。
 - 入口文档的质量取决于人。工具只能发现缺失、非 current 和过期，发现不了“写得很自信但事实错误”。
