@@ -92,6 +92,42 @@ jobs:
             --prefix="project-memory-${PM_SHORT_SHA}/" \
             "$PM_BUILD_SHA" -o "dist/project-memory-${PM_SHORT_SHA}-source.tar.gz"
           find dist -maxdepth 1 -type f -printf '%f %s bytes\n' | LC_ALL=C sort
+      - name: Check package version against build ref
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, tarfile, zipfile
+          from email.parser import BytesParser
+          from pathlib import Path
+
+          dist = Path('dist')
+          wheels = list(dist.glob('*.whl'))
+          sdists = [path for path in dist.glob('*.tar.gz')
+                    if not path.name.endswith('-source.tar.gz')]
+          if len(wheels) != 1 or len(sdists) != 1:
+              raise SystemExit('需要恰好一个 wheel 和一个 sdist 才能核对版本')
+          with zipfile.ZipFile(wheels[0]) as archive:
+              entries = [name for name in archive.namelist()
+                         if name.count('/') == 1 and name.endswith('.dist-info/METADATA')]
+              if len(entries) != 1:
+                  raise SystemExit('wheel 中须有一份包元数据')
+              wheel_version = BytesParser().parsebytes(archive.read(entries[0]))['Version']
+          with tarfile.open(sdists[0], 'r:gz') as archive:
+              entries = [entry for entry in archive.getmembers()
+                         if entry.isfile() and entry.name.count('/') == 1
+                         and entry.name.endswith('/PKG-INFO')]
+              if len(entries) != 1:
+                  raise SystemExit('sdist 中须有一份顶层包元数据')
+              with archive.extractfile(entries[0]) as metadata:
+                  sdist_version = BytesParser().parse(metadata)['Version']
+          if not wheel_version or wheel_version != sdist_version:
+              raise SystemExit(f'wheel 与 sdist 版本不一致：{wheel_version!r} / {sdist_version!r}')
+          ref = os.environ['PM_BUILD_REF']
+          if ref.startswith('refs/tags/') and ref != f'refs/tags/v{wheel_version}':
+              raise SystemExit(f'tag {ref!r} 与包版本 {wheel_version!r} 不匹配')
+          print(f'package version: {wheel_version}, build ref: {ref}')
+          PY
       - name: Write BUILD-INFO.json
         shell: bash
         run: |

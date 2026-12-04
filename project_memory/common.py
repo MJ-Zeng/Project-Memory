@@ -103,14 +103,15 @@ def json_text(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + '\n'
 
 
-def write_new(path: Path, content: str) -> bool:
+def write_new(path: Path, content: str | bytes) -> bool:
     """Atomic no-clobber; hardlink makes concurrent creators fail safely."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         return False
+    options = {'mode': 'wb'} if isinstance(content, bytes) else {'mode': 'w', 'encoding': 'utf-8'}
     temp_name = None
     try:
-        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, prefix='.pm-tmp-', delete=False) as f:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.pm-tmp-', delete=False, **options) as f:
             temp_name = f.name
             f.write(content)
             f.flush()
@@ -126,7 +127,7 @@ def write_new(path: Path, content: str) -> bool:
                 fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             except FileExistsError:
                 return False
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            with os.fdopen(fd, **options) as f:
                 f.write(content)
             return True
     finally:
@@ -138,8 +139,8 @@ REPLACE_DEADLINE_SECONDS = 2.0
 _REPLACE_POLL_SECONDS = 0.02
 
 
-def _replace_with_retry(source: str, target: Path) -> None:
-    """``os.replace`` that survives a Windows sharing violation, bounded.
+def _rename_with_retry(source: str | Path, target: Path, *, overwrite: bool = False) -> None:
+    """Rename a staged file or directory, retrying Windows sharing violations.
 
     On Windows a rename onto a file another process still has open is refused
     with ``PermissionError`` (WinError 5): the reader does not have to be a
@@ -149,10 +150,11 @@ def _replace_with_retry(source: str, target: Path) -> None:
     and the last error propagates; a record is never reported as written when the
     replace actually failed.
     """
+    rename = os.replace if overwrite else os.rename
     deadline = time.monotonic() + REPLACE_DEADLINE_SECONDS
     while True:
         try:
-            os.replace(source, target)
+            rename(source, target)
             return
         except PermissionError:
             if time.monotonic() >= deadline:
@@ -169,7 +171,7 @@ def atomic_replace(path: Path, content: str) -> None:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
-        _replace_with_retry(name, path)
+        _rename_with_retry(name, path, overwrite=True)
     finally:
         if name and os.path.exists(name):
             os.unlink(name)

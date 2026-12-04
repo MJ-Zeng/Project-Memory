@@ -6,7 +6,7 @@ The CLI now refuses to run unless the caller explicitly picks a mode:
   snapshot, no receipt, no command side effects;
 * ``--allow-local-untrusted`` -> plain child process, receipt labelled
   ``local_untrusted`` (``isolation.mode=none``);
-* ``--trusted`` -> WSL2 namespace; if unavailable, fail closed (exit 3) with no
+* ``--trusted`` -> configured namespace backend; if unavailable, fail closed (exit 3) with no
   fallback to a local child process.
 
 See ``docs/decisions/ADR-0006-test-run-isolation.md``.
@@ -19,9 +19,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from project_memory import trusted_exec
-from project_memory.common import git_sha
+from project_memory import linux_exec, trusted_exec
+from project_memory.common import PMError, git_sha
+from project_memory.execution import verify_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT
@@ -49,6 +51,20 @@ def _cli(repo, *args, env_extra=None, timeout=300):
 def _meta_count(repo, kind, pattern='*'):
     base = Path(repo) / '.project-memory' / kind
     return len(list(base.glob(pattern))) if base.is_dir() else 0
+
+
+class NativeWslPathTest(unittest.TestCase):
+    def test_native_path_stays_in_current_distro(self):
+        with (mock.patch.object(trusted_exec, '_native_wsl_distro', return_value='Ubuntu'),
+              mock.patch.object(trusted_exec.os, 'environ', {}),
+              mock.patch.object(trusted_exec, 'run_wsl') as command):
+            path = '/tmp/project with spaces/snapshot'
+            self.assertEqual(trusted_exec._distro(None), 'Ubuntu')
+            self.assertEqual(trusted_exec.to_wsl_path(path), path)
+            self.assertEqual(trusted_exec.to_wsl_path(path, 'Ubuntu'), path)
+            with self.assertRaisesRegex(PMError, '当前发行版'):
+                trusted_exec.to_wsl_path(path, 'Debian')
+            command.assert_not_called()
 
 
 class B5BTest(unittest.TestCase):
@@ -127,7 +143,7 @@ class B5BTest(unittest.TestCase):
     def test_trusted_runs_isolated_and_host_marker_absent(self):
         sandbox_cmd = 'python3 marker.py /tmp/b5b-sandbox-marker'
         result = _cli(self.repo, 'test-run', '--command', sandbox_cmd,
-                      '--commit', self.base, '--trusted', '--agent', 'b5b-test',
+                      '--commit', self.base, '--trusted', '--trusted-backend', 'wsl', '--agent', 'b5b-test',
                       timeout=600)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         payload = json.loads(result.stdout)
@@ -144,7 +160,7 @@ class B5BTest(unittest.TestCase):
         # A command that targets the host path must not reach it.
         host_cmd = f'python3 marker.py {trusted_exec.to_wsl_path(self.marker)}'
         result2 = _cli(self.repo, 'test-run', '--command', host_cmd,
-                       '--commit', self.base, '--trusted', '--agent', 'b5b-test',
+                       '--commit', self.base, '--trusted', '--trusted-backend', 'wsl', '--agent', 'b5b-test',
                        timeout=600)
         self.assertEqual(result2.returncode, 1, result2.stdout + result2.stderr)
         payload2 = json.loads(result2.stdout)
@@ -154,12 +170,50 @@ class B5BTest(unittest.TestCase):
         self.assertIn('marker-write-failed', log2,
                       '沙箱内应看不到宿主路径（/mnt 被屏蔽）')
 
+    def test_linux_backend_enforces_isolation_and_exports_a_signable_receipt(self):
+        available, reason = linux_exec.available()
+        if not available:
+            self.skipTest(reason)
+        self.marker.write_text('host fixture', encoding='utf-8')
+        script = ('import os, pathlib, sys; '
+                  'assert not pathlib.Path(sys.argv[1]).exists(); '
+                  'assert "PM_TEST_SECRET" not in os.environ; '
+                  'pathlib.Path("README.md").write_text("guest fixture"); '
+                  'print("linux-worker-executed"); sys.exit(7)')
+        command = shlex.join(['python3', '-c', script, str(self.marker)])
+        result = _cli(self.repo, 'test-run', '--command', command, '--commit', self.base,
+                      '--trusted', '--trusted-backend', 'linux', env_extra={'PM_TEST_SECRET': 'fixture'})
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        completed = json.loads(result.stdout)
+        receipt = completed['receipt']
+        self.assertEqual(receipt['isolation']['mode'], linux_exec.MODE)
+        self.assertEqual(receipt['trust'], 'isolated_local_attestation')
+        self.assertEqual(receipt['exit_code'], 7)
+        self.assertIn('linux-worker-executed', (self.repo / completed['log']).read_text(encoding='utf-8'))
+        self.assertEqual((self.repo / 'README.md').read_text(encoding='utf-8'), 'hello\n')
+        self.assertEqual(self.marker.read_text(encoding='utf-8'), 'host fixture')
+        self.assertTrue(verify_receipt(self.repo, receipt['receipt_id'])['valid'])
+        request = self.root / 'linux.request.json'
+        export = _cli(self.repo, 'execution-attestation', 'request', '--receipt', receipt['receipt_id'],
+                      '--output', str(request))
+        self.assertEqual(export.returncode, 0, export.stderr)
+        self.assertEqual(json.loads(request.read_text(encoding='utf-8'))['launcher_mode'], linux_exec.MODE)
+
+    def test_disabled_linux_backend_halts_before_snapshot_and_receipt(self):
+        result = _cli(self.repo, 'test-run', '--command', self.local_command(), '--commit', self.base,
+                      '--trusted', '--trusted-backend', 'linux', env_extra={linux_exec.DISABLE_ENV: '1'})
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'], 'BLOCKED')
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(_meta_count(self.repo, 'snapshots'), 0)
+        self.assertEqual(_meta_count(self.repo, 'receipts'), 0)
+
     # AC-4/AC-6: trusted unavailable -> exit 3, no fallback to local, no execution.
     def test_trusted_unavailable_fails_closed_without_fallback(self):
         before_receipts = _meta_count(self.repo, 'receipts')
         before_snapshots = _meta_count(self.repo, 'snapshots')
         result = _cli(self.repo, 'test-run', '--command', self.local_command(),
-                      '--commit', self.base, '--trusted',
+                      '--commit', self.base, '--trusted', '--trusted-backend', 'wsl',
                       env_extra={DISABLE_ENV: '1'})
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         payload = json.loads(result.stdout)

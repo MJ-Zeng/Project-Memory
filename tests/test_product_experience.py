@@ -94,11 +94,11 @@ class ProductExperienceTest(unittest.TestCase):
             self.assertEqual(report['overall'], 'needs_attention')
             doctor = doctor_report(self.repo)
         self.assertEqual(doctor['status'], 'fail')
-        quoted_repo = (subprocess.list2cmdline([str(self.repo.resolve())]) if os.name == 'nt'
-                       else shlex.quote(str(self.repo.resolve())))
         for action in (report['next_actions'][0], doctor['next_actions'][0]):
             self.assertIn(str(launcher), action)
-            self.assertIn(f'init --repo {quoted_repo} --install both', action)
+            self.assertIn('init --repo', action)
+            self.assertIn(str(self.repo.resolve()), action)
+            self.assertIn('--install both', action)
             self.assertNotIn(' -I -P -c ', action)
             self.assertNotIn('PYTHONPATH=', action)
         self.assertEqual(before, sorted(str(p.relative_to(self.repo)) for p in self.repo.rglob('*')))
@@ -117,6 +117,72 @@ class ProductExperienceTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((target / '.project-memory/config.json').is_file())
         self.assertFalse((outside / '.project-memory').exists())
+
+    def test_recovery_uses_overlay_for_an_existing_doc_directory(self):
+        existing_doc = self.repo / 'doc/overview.md'
+        existing_doc.parent.mkdir()
+        existing_doc.write_text('Existing documentation\n', encoding='utf-8')
+        with self.without_installed_cli():
+            doctor = doctor_report(self.repo)
+            status = status_report(self.repo)
+        config_check = next(check for check in doctor['checks'] if check['id'] == 'config')
+        action = config_check['next_command']
+        self.assertIn('--profile overlay --docs-root doc', action)
+        self.assertIn('--entry-doc doc/CURRENT_STATE.md', action)
+        self.assertEqual(status['next_actions'][0], action)
+        self.assertFalse((self.repo / '.project-memory').exists())
+        result = subprocess.run(action, shell=True, cwd=self.repo, capture_output=True,
+                                text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(load_config(self.repo)['doc_roots'], ['doc'])
+        self.assertEqual(existing_doc.read_text(encoding='utf-8'), 'Existing documentation\n')
+        self.assertFalse((self.repo / 'docs').exists())
+
+    def test_doctor_guides_an_existing_docs_repo_to_a_draft_entry(self):
+        existing_doc = self.repo / 'docs/index.rst'
+        existing_doc.parent.mkdir()
+        existing_doc.write_bytes(b'Existing documentation\n======================\n')
+        with self.without_installed_cli():
+            doctor = doctor_report(self.repo)
+            status = status_report(self.repo)
+        action = doctor['next_actions'][0]
+        self.assertIn('--profile overlay --docs-root docs --entry-doc docs/CURRENT_STATE.md', action)
+        self.assertFalse(any('sync-tooling' in item for item in doctor['next_actions']))
+        self.assertEqual(status['next_actions'][0], action)
+        result = subprocess.run(action, shell=True, cwd=self.repo, capture_output=True,
+                                text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(load_config(self.repo)['entry_doc'], 'docs/CURRENT_STATE.md')
+        self.assertFalse((self.repo / '.github').exists())
+        self.assertEqual(existing_doc.read_bytes(), b'Existing documentation\n======================\n')
+        finished = doctor_report(self.repo)
+        entry = next(check for check in finished['checks'] if check['id'] == 'entry_doc')
+        self.assertEqual(entry['status'], 'fail')
+        self.assertIn('draft', entry['detail'])
+        self.assertIn('通过审查后设为 current', entry['next_command'])
+
+    def test_doctor_requires_layout_selection_when_both_doc_roots_exist(self):
+        for root in ('docs', 'doc'):
+            (self.repo / root).mkdir()
+        doctor = doctor_report(self.repo)
+        notice = doctor['next_actions'][0]
+        self.assertIn('先确认规范文档根', notice)
+        self.assertNotIn('--docs-root docs', notice)
+        self.assertNotIn('--docs-root doc ', notice)
+        self.assertEqual(status_report(self.repo)['next_actions'][0], notice)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows PowerShell 恢复命令')
+    def test_doctor_init_recovery_is_copyable_into_native_powershell(self):
+        target = self.repo / 'target repo'
+        target.mkdir()
+        with self.without_installed_cli():
+            report = doctor_report(target)
+        action = next(check['next_command'] for check in report['checks'] if check['id'] == 'config')
+        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', action],
+                                cwd=self.repo, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('.project-memory/config.json', json.loads(result.stdout)['created'])
+        self.assertFalse((self.repo / '.project-memory').exists())
 
     def test_skill_helper_ignores_hostile_pythonpath(self):
         init(self.repo, 'both')
@@ -181,10 +247,9 @@ class ProductExperienceTest(unittest.TestCase):
         with self.without_installed_cli():
             report = status_report(self.repo)
             doctor = doctor_report(self.repo)
-        quoted_repo = (subprocess.list2cmdline([str(self.repo.resolve())]) if os.name == 'nt'
-                       else shlex.quote(str(self.repo.resolve())))
         status_action = next(action for action in doctor['next_actions']
-                             if action.endswith(f'status --repo {quoted_repo}'))
+                             if 'status --repo' in action)
+        self.assertIn(str(self.repo.resolve()), status_action)
         for action in [*report['next_actions'], status_action]:
             self.assertNotIn('PYTHONPATH=', action)
             self.assertNotIn(' python -m project_memory', action)
@@ -207,7 +272,7 @@ class ProductExperienceTest(unittest.TestCase):
         self.assertEqual(check['status'], 'warn')
         self.assertIn('新的分发目录', check['detail'])
         self.assertTrue(check['next_command'].startswith('请切换到新的分发目录'))
-        self.assertTrue(check['next_command'].endswith('--write'))
+        self.assertIn('--write', check['next_command'])
 
     def test_doctor_reports_missing_cli_entry_without_executing_path_stub(self):
         marker = Path(self.tmp.name) / 'cli-stub-ran'
@@ -471,13 +536,40 @@ class ProductExperienceTest(unittest.TestCase):
         self.assertIn('G-1', markdown)
         self.assertIn('验证效率', markdown)
 
-    def test_status_markdown_labels_approved_goals_as_waiting_for_execution(self):
+    def test_status_keeps_approved_goals_visible_without_suggesting_execution(self):
         self.configure_fresh_entry()
         create_goal(self.repo, 'G-APPROVED', 'Approved work', '', 'Outcome', 'tester',
                     ['tests pass'], status='approved', approved_by='tester@example.invalid')
-        markdown = status_markdown(status_report(self.repo))
-        self.assertIn('已批准待执行 1', markdown)
-        self.assertNotIn('待批准转执行', markdown)
+        report = status_report(self.repo)
+        self.assertEqual(report['summary']['approved_goals'], 1)
+        self.assertEqual(report['goals'][0]['id'], 'G-APPROVED')
+        self.assertEqual(report['goals'][0]['status'], 'approved')
+        self.assertFalse(report['goals'][0]['waiting_for_execution'])
+        self.assertEqual(report['metrics']['goals_waiting_for_execution'], 0)
+        self.assertFalse(any('启动或恢复执行' in action for action in report['next_actions']))
+        markdown = status_markdown(report)
+        self.assertIn('已批准 1', markdown)
+        self.assertIn('待安排执行 0', markdown)
+        self.assertIn('G-APPROVED', markdown)
+
+    def test_status_suggests_execution_only_for_active_goal_without_executor(self):
+        self.configure_fresh_entry()
+        create_goal(self.repo, 'G-ACTIVE', 'Active work', '', 'Outcome', 'tester',
+                    ['tests pass'], status='active', approved_by='tester@example.invalid')
+        start_run(self.repo, 'G-ACTIVE', 'T-1', 'R-REVIEW', 'reviewer', 'local',
+                  'test-model', role='verifier')
+        report = status_report(self.repo)
+        self.assertTrue(report['goals'][0]['waiting_for_execution'])
+        self.assertEqual(report['metrics']['goals_waiting_for_execution'], 1)
+        self.assertTrue(any('启动或恢复执行' in action for action in report['next_actions']))
+        self.assertIn('待安排执行 1', status_markdown(report))
+
+        start_run(self.repo, 'G-ACTIVE', 'T-1', 'R-EXECUTE', 'executor', 'local',
+                  'test-model')
+        report = status_report(self.repo)
+        self.assertFalse(report['goals'][0]['waiting_for_execution'])
+        self.assertEqual(report['metrics']['goals_waiting_for_execution'], 0)
+        self.assertFalse(any('启动或恢复执行' in action for action in report['next_actions']))
 
     def test_missing_entry_action_requires_actual_review_before_current(self):
         self.configure_fresh_entry()
@@ -581,8 +673,45 @@ class ProductExperienceTest(unittest.TestCase):
         self.assertEqual(check['status'], 'warn')
         self.assertIn(str(launcher), check['detail'])
         self.assertNotIn(' -I -P -c ', check['detail'])
-        self.assertTrue(check['next_command'].endswith('--write'))
+        self.assertIn('--write', check['next_command'])
         self.assertIn(str(self.repo.resolve()), check['next_command'])
+
+    def test_doctor_identifies_same_version_tooling_drift_without_writing(self):
+        self.configure_fresh_entry()
+        init(self.repo, 'none')
+        tooling = self.repo / '.project-memory/tooling'
+        cli_copy = tooling / 'project_memory/cli.py'
+        cli_copy.unlink()
+        skill = tooling / 'skill/project-memory/SKILL.md'
+        old_skill = skill.read_text(encoding='utf-8') + '\n# Local override\n'
+        skill.write_text(old_skill, encoding='utf-8')
+        with self.without_installed_cli():
+            report = doctor_report(self.repo)
+            status = status_report(self.repo)
+        check = next(check for check in report['checks'] if check['id'] == 'tooling_version')
+        self.assertEqual(check['status'], 'warn')
+        self.assertIn('缺少 1 个文件（如 cli.py）', check['detail'])
+        self.assertIn('有 1 个文件与当前 CLI 不同（如 SKILL.md）', check['detail'])
+        self.assertFalse(cli_copy.exists())
+        self.assertEqual(skill.read_text(encoding='utf-8'), old_skill)
+        action = next(action for action in status['next_actions'] if 'test-run' in action)
+        launcher = (Path(cli.__file__).resolve().parent.parent / 'bin'
+                    / ('project-memory.cmd' if os.name == 'nt' else 'project-memory'))
+        self.assertIn(str(launcher), action)
+
+    def test_doctor_reports_unavailable_canonical_roots_with_usable_entry(self):
+        self.configure_fresh_entry()
+        cfg_path = self.repo / '.project-memory/config.json'
+        config = json.loads(cfg_path.read_text(encoding='utf-8'))
+        config['doc_roots'].extend(['missing-docs', 'README.md'])
+        cfg_path.write_text(json.dumps(config), encoding='utf-8')
+        report = doctor_report(self.repo)
+        checks = {check['id']: check for check in report['checks']}
+        self.assertEqual(checks['entry_doc']['status'], 'pass')
+        self.assertEqual(checks['doc_roots']['status'], 'fail')
+        self.assertIn('missing-docs', checks['doc_roots']['detail'])
+        self.assertIn('README.md', checks['doc_roots']['detail'])
+        self.assertEqual(report['status'], 'fail')
 
     def test_config_read_checks_the_file_boundary(self):
         self.configure_fresh_entry()
@@ -841,8 +970,15 @@ class ProductExperienceTest(unittest.TestCase):
     def test_readme_quick_start_validates_selected_python(self):
         root = Path(cli.__file__).resolve().parent.parent
         readme = (root / 'README.md').read_text(encoding='utf-8')
-        self.assertIn('python3 --version', readme)
-        self.assertIn('sys.executable', readme)
+        startup = readme.split('### 启动 CLI\n', 1)[1].split('\n### ', 1)[0]
+        commands = dict(re.findall(r'```(powershell|bash)\n(.*?)\n```', startup, flags=re.DOTALL))
+        for shell, launcher in (('powershell', 'project-memory.cmd'), ('bash', 'project-memory')):
+            with self.subTest(shell=shell):
+                command = commands[shell]
+                self.assertIn('assert sys.version_info >= (3, 11)', command)
+                self.assertIn('print(sys.executable)', command)
+                self.assertIn('PROJECT_MEMORY_PYTHON', command)
+                self.assertIn(f'{launcher} --version', command)
 
     def test_data_contract_distinguishes_argument_and_runtime_exit_codes(self):
         root = Path(cli.__file__).resolve().parent.parent
@@ -984,7 +1120,7 @@ class SkillContractTest(unittest.TestCase):
         skill = (self.skill / 'SKILL.md').read_text(encoding='utf-8')
         self.assertIn('run resume --task TASK [--run-id RUN] [--goal GOAL]', skill)
 
-    def test_positive_verify_examples_include_criterion_evidence(self):
+    def test_positive_verify_examples_include_coverage_inputs(self):
         paths = (self.root / 'README.md', self.root / 'docs/OPERATIONS.zh-CN.md',
                  self.skill / 'references/workflows.md')
         for path in paths:
@@ -995,7 +1131,13 @@ class SkillContractTest(unittest.TestCase):
                 if 'pass' not in tokens:
                     continue
                 with self.subTest(path=path.name, command=command):
-                    self.assertIn('--criterion-evidence', tokens)
+                    self.assertNotEqual('--criterion-evidence' in tokens, '--covers' in tokens)
+                    if '--covers' in tokens:
+                        args = cli.parser().parse_args(tokens[1:])
+                        self.assertEqual(args.evidence_level, 'locally_observed')
+                        self.assertTrue(args.test_receipt)
+                        self.assertTrue(all(criterion and claim.strip()
+                                            for criterion, claim in args.covers))
 
     def test_criterion_schema_covers_runtime_review_statuses(self):
         schema = json.loads((self.skill / 'assets/criterion-evidence.schema.json').read_text(

@@ -19,10 +19,9 @@ Two execution modes exist, and neither is silently substituted for the other:
     variables) and provides **no OS isolation**.  Receipts are labelled
     ``local_untrusted``.
 ``trusted``
-    Delegates to :mod:`project_memory.trusted_exec`, which runs the command in a
-    WSL2 user/mount/PID/network namespace with host filesystems masked and an
-    environment allowlist.  If the sandbox preflight fails, ``PMError`` is
-    raised; there is no fallback to ``local``.
+    Uses the WSL2 launcher or the native Linux Bubblewrap launcher. Both
+    require namespaces and an explicit environment allowlist. If preflight
+    fails, ``PMError`` is raised and the command stays unexecuted.
 
 Honest boundary: a receipt proves that *something* with this content hash is
 present in the working copy.  Because an agent that can write the working copy
@@ -42,14 +41,15 @@ import secrets
 import shlex
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from . import authority, trusted_exec
-from .common import PMError, ensure_inside_repo, git_sha, validate_identifier
+from . import authority, linux_exec, trusted_exec
+from .common import PMError, canonical_realpath, ensure_inside_repo, git_sha, validate_identifier
 from .timing import make_timing, normalize_change_start, parse_iso_utc
 
 RECEIPT_SCHEMA = '1.1'
@@ -57,6 +57,8 @@ SNAPSHOT_SCHEMA = '1.1'
 LEGACY_RECEIPT_SCHEMA = '1.0'
 RECEIPT_KIND = 'execution_receipt'
 META_ROOT = '.project-memory'
+RECEIPT_ID = re.compile(r'EXE-[a-f0-9]{20}')
+SNAPSHOT_ID = re.compile(r'SNP-[a-f0-9]{16}')
 
 
 def _now() -> str:
@@ -209,17 +211,43 @@ def _sanitize_rel(value: str) -> str:
     return value.replace('\\', '/').lstrip('./')
 
 
-def _tree_digest(root: Path) -> tuple[str, dict[str, str]]:
-    files = {}
-    for path in sorted(root.rglob('*')):
+def _snapshot_io_path(path: Path) -> Path:
+    """Use Win32 long paths for snapshot I/O, while keeping receipt paths portable."""
+    if os.name != 'nt':
+        return path
+    prefix = '\\\\?\\'
+    value = os.path.abspath(path)
+    if value.startswith(prefix):
+        return Path(value)
+    if value.startswith('\\\\'):
+        return Path(prefix + 'UNC\\' + value[2:])
+    return Path(prefix + value)
+
+
+def _tree_digest(root: Path, *, expected: str | None = None) -> tuple[str, dict[str, str]]:
+    root = _snapshot_io_path(root)
+    hashes = {}
+    for path in root.rglob('*'):
         if path.is_symlink():
             raise PMError(f'快照目录包含符号链接，拒绝计算摘要：{path}')
         if not path.is_file():
             continue
-        rel = _sanitize_rel(path.relative_to(root).as_posix())
-        files[rel] = _sha256_file(path)
-    payload = '\n'.join(f'{rel}\x1f{digest}' for rel, digest in files.items())
-    return _sha256_bytes(payload.encode('utf-8')), files
+        hashes[path.relative_to(root).as_posix()] = _sha256_file(path)
+
+    def digest(files):
+        payload = '\n'.join(f'{rel}\x1f{file_hash}' for rel, file_hash in files.items())
+        return _sha256_bytes(payload.encode('utf-8'))
+
+    files = {name: hashes[name] for name in sorted(hashes, key=PurePosixPath)}
+    current = digest(files)
+    # Previously the digest used the host Path order and stripped leading dots.
+    # Old signed receipts still bind the exact hash generated on their host.
+    if expected is not None and current != expected:
+        for flavor in (PurePosixPath, PureWindowsPath):
+            legacy = {_sanitize_rel(name): hashes[name] for name in sorted(hashes, key=flavor)}
+            if len(legacy) == len(hashes) and digest(legacy) == expected:
+                return expected, legacy
+    return current, files
 
 
 def _validate_archive(handle: tarfile.TarFile) -> None:
@@ -260,7 +288,7 @@ def create_snapshot(repo: Path, commit_sha: str) -> dict:
     if tree_dir.is_dir() and manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
         try:
-            digest, _ = _tree_digest(tree_dir)
+            digest, _ = _tree_digest(tree_dir, expected=manifest.get('snapshot_sha256'))
         except PMError:
             digest = None
         if digest == manifest.get('snapshot_sha256') and manifest.get('commit_sha') == commit:
@@ -269,7 +297,7 @@ def create_snapshot(repo: Path, commit_sha: str) -> dict:
     base.mkdir(parents=True, exist_ok=True)
     archive = base / 'commit.tar'
     _git(repo, 'archive', '--format=tar', f'--output={archive.as_posix()}', commit)
-    staging = Path(tempfile.mkdtemp(prefix=f'{snapshot_id}-', dir=str(base)))
+    staging = Path(tempfile.mkdtemp(prefix=f'{snapshot_id}-', dir=_snapshot_io_path(base)))
     try:
         try:
             with tarfile.open(archive, 'r') as handle:
@@ -288,10 +316,11 @@ def create_snapshot(repo: Path, commit_sha: str) -> dict:
             raise
         except OSError as exc:
             raise PMError(f'快照摘要计算失败：{exc}')
-        if tree_dir.exists():
+        target = _snapshot_io_path(tree_dir)
+        if target.exists():
             import shutil
-            shutil.rmtree(tree_dir)
-        staging.rename(tree_dir)
+            shutil.rmtree(target)
+        staging.rename(target)
     finally:
         if staging.exists():
             import shutil
@@ -313,6 +342,24 @@ def _canonical_receipt_digest(receipt: dict) -> str:
     return _sha256_bytes(encoded.encode('utf-8'))
 
 
+def receipt_binding(row: dict, info: dict, target_head: str) -> str:
+    fields = ('evidence_receipt', 'receipt_id', 'receipt_sha256', 'target_commit_sha',
+              'evidence_command', 'evidence_log', 'evidence_exit_code')
+    if any(row.get(field) in (None, '') for field in fields):
+        return 'missing'
+    if not info.get('valid'):
+        return 'invalid_receipt'
+    receipt = info['receipt']
+    if (row.get('receipt_id') != receipt['receipt_id']
+            or row.get('receipt_sha256') != receipt['content_sha256']
+            or row.get('target_commit_sha') != target_head
+            or row.get('evidence_command') != receipt['command']
+            or row.get('evidence_log') != receipt['log_path']
+            or row.get('evidence_exit_code') != receipt['exit_code']):
+        return 'mismatch'
+    return 'matched'
+
+
 def _receipt_path(repo: Path, receipt_id: str) -> Path:
     validate_identifier(receipt_id, 'receipt id')
     return _meta(repo, 'receipts') / f'{receipt_id}.json'
@@ -322,25 +369,27 @@ def find_receipt(repo: Path, ref: str) -> Path:
     value = str(ref or '').strip()
     if not value:
         raise PMError('缺少执行收据')
-    candidate = Path(value)
-    if not candidate.is_absolute():
-        candidate = repo / candidate
-    if candidate.is_symlink():
+    candidate = _receipt_path(repo, value) if RECEIPT_ID.fullmatch(value) else repo / value
+    if _snapshot_io_path(candidate).is_symlink():
         raise PMError(f'执行收据不能是符号链接：{value}')
     try:
-        candidate = candidate.resolve()
-        candidate.relative_to((repo / META_ROOT).resolve())
+        candidate = Path(canonical_realpath(_snapshot_io_path(candidate)))
+        _relative_evidence_path(repo / META_ROOT, candidate)
     except (ValueError, OSError):
         raise PMError(f'执行收据必须位于仓库 .project-memory 内：{value}')
-    if not candidate.is_file():
+    if not _snapshot_io_path(candidate).is_file():
         raise PMError(f'执行收据不存在：{value}')
     return candidate
+
+
+def _relative_evidence_path(root: Path, path: Path) -> Path:
+    return Path(canonical_realpath(path)).relative_to(Path(canonical_realpath(root)))
 
 
 def load_receipt(repo: Path, ref: str) -> tuple[dict, Path]:
     path = find_receipt(repo, ref)
     try:
-        receipt = json.loads(path.read_text(encoding='utf-8'))
+        receipt = json.loads(_snapshot_io_path(path).read_text(encoding='utf-8'))
     except Exception as exc:
         raise PMError(f'执行收据不是合法 JSON：{exc}')
     if not isinstance(receipt, dict):
@@ -361,7 +410,8 @@ def _provenance(repo: Path, receipt: dict, problems: list[str]) -> dict:
     if kind != 'trusted_launcher':
         return {'kind': 'local_untrusted', 'trusted': False,
                 'reason': '本地启动器；没有操作系统隔离，也没有外部签名来源'}
-    if isolation.get('mode') != trusted_exec.MODE:
+    isolation_mode = isolation.get('mode')
+    if isolation_mode not in (trusted_exec.MODE, linux_exec.MODE):
         problems.append('声明可信执行但 isolation.mode 不匹配')
     attestation_path = str(receipt.get('attestation_path') or '')
     if not attestation_path:
@@ -371,13 +421,14 @@ def _provenance(repo: Path, receipt: dict, problems: list[str]) -> dict:
     candidate = Path(attestation_path)
     if not candidate.is_absolute():
         candidate = repo / candidate
+    candidate = _snapshot_io_path(candidate)
     if candidate.is_symlink():
         problems.append('attestation 不能是符号链接')
         return {'kind': 'trusted_launcher', 'trusted': False,
                 'reason': 'attestation 是符号链接'}
     try:
-        resolved = candidate.resolve()
-        resolved.relative_to((repo / META_ROOT).resolve())
+        resolved = _snapshot_io_path(candidate.resolve())
+        _relative_evidence_path(repo / META_ROOT, resolved)
     except (ValueError, OSError):
         problems.append('attestation 不在 .project-memory 内')
         return {'kind': 'trusted_launcher', 'trusted': False,
@@ -394,11 +445,14 @@ def _provenance(repo: Path, receipt: dict, problems: list[str]) -> dict:
         problems.append(f'attestation 不是合法 JSON：{exc}')
         return {'kind': 'trusted_launcher', 'trusted': False,
                 'reason': 'attestation 无法解析'}
+    if not isinstance(attestation, dict):
+        problems.append('隔离 attestation 必须是 JSON 对象')
+        return {'kind': 'trusted_launcher', 'trusted': False, 'reason': 'attestation 无法解析'}
     expected = {
         'ok': True,
-        'mode': trusted_exec.MODE,
+        'mode': isolation_mode,
         'receipt_id': receipt.get('receipt_id'),
-        'snapshot': isolation.get('snapshot_wsl'),
+        'snapshot': isolation.get('snapshot_path' if isolation_mode == linux_exec.MODE else 'snapshot_wsl'),
     }
     for key, want in expected.items():
         if want and attestation.get(key) != want:
@@ -406,12 +460,31 @@ def _provenance(repo: Path, receipt: dict, problems: list[str]) -> dict:
     command_sha = _sha256_bytes(str(receipt.get('command') or '').encode('utf-8'))
     if attestation.get('command_sha256') != command_sha:
         problems.append('attestation.command_sha256 与收据命令不一致')
+    if isolation_mode == linux_exec.MODE:
+        if not isolation.get('snapshot_path') or attestation.get('pid') != 1:
+            problems.append('Linux attestation 缺少快照路径或 PID namespace init')
+        isolation_problem = _attestation_isolation_problem({'launcher_mode': isolation_mode,
+                                                            'isolation': attestation})
+        if isolation_problem:
+            problems.append(isolation_problem)
     return {'kind': 'trusted_launcher_attested', 'trusted': False,
             'reason': ('attestation 由启动器写出，但位于仓库内且没有外部签名；'
                        '只能证明“曾这样声明”，不能证明来源')}
 
 
-def verify_receipt(repo: Path, ref: str, expected: dict | None = None) -> dict:
+def receipt_snapshot_tree(storage: Path, receipt: dict) -> Path:
+    snapshot_id = receipt.get('snapshot_id')
+    if not isinstance(snapshot_id, str) or not SNAPSHOT_ID.fullmatch(snapshot_id):
+        raise PMError('执行收据缺少合法的快照 ID')
+    receipt_id = receipt.get('receipt_id')
+    if isinstance(receipt_id, str) and RECEIPT_ID.fullmatch(receipt_id):
+        imported = ensure_inside_repo(storage, _meta(storage, 'receipt-snapshots') / receipt_id, '收据快照目录')
+        if imported.exists() or imported.is_symlink():
+            return ensure_inside_repo(storage, imported / 'tree', '收据快照树')
+    return ensure_inside_repo(storage, _meta(storage, 'snapshots') / snapshot_id / 'tree', '快照树')
+
+
+def verify_receipt(repo: Path, ref: str, expected: dict | None = None, *, evidence_root: Path | None = None) -> dict:
     """Recompute snapshot/log/digest facts. Structural failures are problems, not raises.
 
     ``valid`` means the receipt is internally consistent with the snapshot, log
@@ -419,9 +492,10 @@ def verify_receipt(repo: Path, ref: str, expected: dict | None = None) -> dict:
     see the returned ``provenance`` block.
     """
     repo = Path(repo).resolve()
+    storage = _snapshot_io_path(evidence_root.resolve()) if evidence_root is not None else repo
     problems: list[str] = []
     try:
-        receipt, path = load_receipt(repo, ref)
+        receipt, path = load_receipt(storage, ref)
     except PMError as exc:
         return {'valid': False, 'problems': [str(exc)], 'receipt': None, 'path': None,
                 'provenance': {'kind': 'invalid', 'trusted': False, 'reason': str(exc)}}
@@ -441,11 +515,11 @@ def verify_receipt(repo: Path, ref: str, expected: dict | None = None) -> dict:
         except PMError as exc:
             problems.append(str(exc))
         else:
-            expected_path = _receipt_path(repo, receipt_id).resolve()
-            if path.resolve() != expected_path:
+            expected_path = _receipt_path(storage, receipt_id)
+            if Path(canonical_realpath(path)) != Path(canonical_realpath(expected_path)):
                 problems.append('收据文件路径与 receipt_id 不一致（复制、改名或替换的收据）')
             try:
-                path.resolve().relative_to((_meta(repo, 'receipts')).resolve())
+                _relative_evidence_path(_meta(storage, 'receipts'), path)
             except (ValueError, OSError):
                 problems.append('收据不在 .project-memory/receipts 目录内')
     identity: dict | None = None
@@ -487,35 +561,34 @@ def verify_receipt(repo: Path, ref: str, expected: dict | None = None) -> dict:
         problems.append('exit_code 必须是整数')
     snapshot_ok = False
     digest = None
-    snapshot_id = receipt.get('snapshot_id') or ''
-    tree_dir = _meta(repo, 'snapshots') / snapshot_id / 'tree'
-    if tree_dir.is_symlink() or (tree_dir.parent.is_symlink()):
-        problems.append('快照目录是符号链接')
-    elif not snapshot_id or not tree_dir.is_dir():
-        problems.append('找不到对应快照目录')
-    else:
-        try:
-            digest, _ = _tree_digest(tree_dir)
-        except (PMError, OSError) as exc:
-            problems.append(f'快照内容无法校验：{exc}')
+    try:
+        tree_dir = receipt_snapshot_tree(storage, receipt)
+        if tree_dir.is_symlink() or tree_dir.parent.is_symlink():
+            problems.append('快照目录是符号链接')
+        elif not tree_dir.is_dir():
+            problems.append('找不到对应快照目录')
         else:
+            digest, _ = _tree_digest(tree_dir, expected=receipt.get('snapshot_sha256'))
             snapshot_ok = digest == receipt.get('snapshot_sha256')
             if not snapshot_ok:
                 problems.append('快照内容哈希与收据不一致')
+    except (PMError, OSError) as exc:
+        problems.append(f'快照内容无法校验：{exc}')
     log_ok = False
     log_path = receipt.get('log_path') or ''
     if log_path:
         raw_log = Path(log_path)
         if not raw_log.is_absolute():
-            raw_log = repo / raw_log
+            raw_log = storage / raw_log
+        raw_log = _snapshot_io_path(raw_log)
         if raw_log.is_symlink():
             problems.append('日志文件是符号链接')
             full = None
         else:
-            full = raw_log.resolve()
+            full = _snapshot_io_path(raw_log.resolve())
         if full is not None:
             try:
-                full.relative_to((repo / META_ROOT).resolve())
+                _relative_evidence_path(storage / META_ROOT, full)
             except ValueError:
                 problems.append('日志路径不在 .project-memory 内')
                 full = None
@@ -531,26 +604,27 @@ def verify_receipt(repo: Path, ref: str, expected: dict | None = None) -> dict:
         problems.append('收据缺少执行命令')
     if not receipt.get('executed_by'):
         problems.append('收据缺少执行者')
-    provenance = _provenance(repo, receipt, problems)
+    provenance = _provenance(storage, receipt, problems)
     for key, want in (expected or {}).items():
         if want is None:
             continue
         if receipt.get(key) != want:
             problems.append(f'{key} 与预期不一致：收据 {receipt.get(key)!r} != 预期 {want!r}')
     return {'valid': not problems, 'problems': problems, 'receipt': receipt,
-            'path': path.relative_to(repo).as_posix(), 'snapshot_ok': snapshot_ok,
+            'path': _relative_evidence_path(storage, path).as_posix(), 'snapshot_ok': snapshot_ok,
             'log_ok': log_ok, 'snapshot_sha256': digest,
             'identity': identity, 'legacy_path_bound': legacy_path_bound,
             'integrity_valid': not problems, 'provenance': provenance}
 
 
-def _resolve_meta_file(repo: Path, ref: str, label: str) -> Path:
+def _resolve_meta_file(repo: Path, ref: str, label: str, *, must_exist: bool = True) -> Path:
     value = str(ref or '').strip()
     if not value:
         raise PMError(f'缺少{label}')
     candidate = Path(value)
     if not candidate.is_absolute():
         candidate = repo / candidate
+    candidate = ensure_inside_repo(repo, candidate, label)
     if candidate.is_symlink():
         raise PMError(f'{label}不能是符号链接')
     try:
@@ -558,7 +632,7 @@ def _resolve_meta_file(repo: Path, ref: str, label: str) -> Path:
         resolved.relative_to((repo / META_ROOT).resolve())
     except (ValueError, OSError):
         raise PMError(f'{label}必须位于仓库 .project-memory 内：{value}')
-    if not resolved.is_file():
+    if must_exist and not resolved.is_file():
         raise PMError(f'{label}不存在：{value}')
     return resolved
 
@@ -574,14 +648,35 @@ def _load_execution_record(repo: Path, ref: str, label: str) -> tuple[dict, Path
     return record, path
 
 
+def _read_signed_source(repo: Path, ref: str, label: str,
+                        source_files: dict[str, bytes] | None) -> tuple[dict, str, str]:
+    path = _resolve_meta_file(repo, ref, label, must_exist=source_files is None)
+    relative = _relative_evidence_path(repo, path).as_posix()
+    try:
+        raw = _snapshot_io_path(path).read_bytes() if source_files is None else source_files[relative]
+        record = json.loads(raw.decode('utf-8'))
+    except (KeyError, OSError, ValueError) as exc:
+        raise PMError(f'{label}缺失或无法解析：{relative}') from exc
+    if not isinstance(record, dict):
+        raise PMError(f'{label}必须是 JSON 对象')
+    return record, relative, _sha256_bytes(raw)
+
+
 def _provenance_reject(kind: str, reason: str) -> dict:
     return {'authenticated': False, 'kind': kind, 'reason': reason}
 
 
+def signed_attestation_path(repo: Path, receipt_id: str) -> Path:
+    if not isinstance(receipt_id, str) or not RECEIPT_ID.fullmatch(receipt_id):
+        raise PMError('执行收据 ID 格式不合法')
+    return ensure_inside_repo(repo, _meta(repo, 'execution-attestations') / f'{receipt_id}.json',
+                              '执行签名记录')
+
+
 def _attestation_isolation_problem(record: dict) -> str | None:
-    if record.get('launcher_mode') != trusted_exec.MODE:
-        return (f'attestation.launcher_mode 不是受保护启动器'
-                f'（期望 {trusted_exec.MODE}）')
+    mode = record.get('launcher_mode')
+    if mode not in (trusted_exec.MODE, linux_exec.MODE):
+        return 'attestation.launcher_mode 不是支持的隔离启动器'
     isolation = record.get('isolation') if isinstance(record.get('isolation'), dict) else {}
     try:
         uid = int(isolation.get('uid'))
@@ -593,22 +688,24 @@ def _attestation_isolation_problem(record: dict) -> str | None:
         return 'attestation 没有证明命名空间内 uid=0'
     if levels < 1:
         return 'attestation 没有证明 PID namespace'
+    if mode == linux_exec.MODE and isolation.get('pid') != 1:
+        return 'Linux attestation 没有证明 PID namespace init'
     if env_count < 1:
         return 'attestation 没有证明环境 allowlist'
     return None
 
 
 def _verify_execution_attestation(repo: Path, receipt: dict, target_commit: str,
-                                  ref: str, recorded_sha256) -> dict:
+                                  ref: str, recorded_sha256, source_files: dict[str, bytes] | None) -> dict:
     try:
-        record, path = _load_execution_record(repo, ref, '执行 attestation')
+        record, relative, digest = _read_signed_source(repo, ref, '执行 attestation', source_files)
     except PMError as exc:
         return _provenance_reject('attestation', f'来源不可信：{exc}')
     if record.get('kind') != authority.EXECUTION_ATTESTATION_KIND:
         return _provenance_reject('attestation', '来源不可信：kind 不是 execution_attestation')
     if record.get('schema_version') != authority.EXECUTION_RECORD_SCHEMA:
         return _provenance_reject('attestation', '来源不可信：attestation schema_version 不受支持')
-    if recorded_sha256 and _sha256_file(path) != recorded_sha256:
+    if recorded_sha256 and digest != recorded_sha256:
         return _provenance_reject('attestation', '来源不可信：attestation 内容哈希与收据不一致')
     status = authority.verify_execution_attestation_authority(repo, record)
     if not status['trusted']:
@@ -617,6 +714,11 @@ def _verify_execution_attestation(repo: Path, receipt: dict, target_commit: str,
     problem = _attestation_isolation_problem(record)
     if problem:
         return _provenance_reject('attestation', f'来源不可信：{problem}')
+    isolation = receipt.get('isolation')
+    receipt_mode = isolation.get('mode') if isinstance(isolation, dict) else None
+    launcher_mode = record.get('launcher_mode')
+    if linux_exec.MODE in (receipt_mode, launcher_mode) and receipt_mode != launcher_mode:
+        return _provenance_reject('attestation', '来源不可信：Linux 隔离启动器与收据模式不一致')
     command_sha = _sha256_bytes(str(receipt.get('command') or '').encode('utf-8'))
     bindings = {
         'receipt_id': receipt.get('receipt_id'),
@@ -634,22 +736,22 @@ def _verify_execution_attestation(repo: Path, receipt: dict, target_commit: str,
                 f'来源不可信：attestation.{key} 与实时收据/目标提交不一致')
     return {'authenticated': True, 'kind': 'attestation',
             'reason': '执行 attestation 签名有效且与收据/提交绑定',
-            'path': path.relative_to(repo).as_posix(),
+            'path': relative,
             'signed_payload_sha256': status.get('signed_payload_sha256')}
 
 
 def _verify_execution_exception(repo: Path, receipt: dict, target_commit: str,
                                 goal_id: str, criterion_id: str, ref: str,
-                                recorded_sha256) -> dict:
+                                recorded_sha256, source_files: dict[str, bytes] | None) -> dict:
     try:
-        record, path = _load_execution_record(repo, ref, '人类例外')
+        record, relative, digest = _read_signed_source(repo, ref, '人类例外', source_files)
     except PMError as exc:
         return _provenance_reject('exception', f'人类例外缺失：{exc}')
     if record.get('kind') != authority.EXECUTION_EXCEPTION_KIND:
         return _provenance_reject('exception', '人类例外缺失：kind 不是 execution_exception')
     if record.get('schema_version') != authority.EXECUTION_RECORD_SCHEMA:
         return _provenance_reject('exception', '人类例外缺失：schema_version 不受支持')
-    if recorded_sha256 and _sha256_file(path) != recorded_sha256:
+    if recorded_sha256 and digest != recorded_sha256:
         return _provenance_reject('exception', '人类例外缺失：例外内容哈希与收据不一致')
     status = authority.verify_execution_exception_authority(repo, record)
     if not status['trusted']:
@@ -674,12 +776,13 @@ def _verify_execution_exception(repo: Path, receipt: dict, target_commit: str,
                 'exception', f'人类例外缺失：exception.{key} 与实时收据/目标提交不一致')
     return {'authenticated': True, 'kind': 'exception',
             'reason': '人类签名的执行例外有效且与收据/提交/范围绑定',
-            'path': path.relative_to(repo).as_posix(),
+            'path': relative,
             'signed_payload_sha256': status.get('signed_payload_sha256')}
 
 
 def verify_execution_provenance(repo: Path, receipt: dict, target_commit: str, *,
-                                goal_id: str = '', criterion_id: str = '') -> dict:
+                                goal_id: str = '', criterion_id: str = '',
+                                source_files: dict[str, bytes] | None = None) -> dict:
     """Authorize execution provenance independently of receipt content integrity."""
     repo = Path(repo).resolve()
     receipt = receipt if isinstance(receipt, dict) else {}
@@ -688,11 +791,19 @@ def verify_execution_provenance(repo: Path, receipt: dict, target_commit: str, *
     if attestation_ref:
         return _verify_execution_attestation(
             repo, receipt, target_commit, attestation_ref,
-            receipt.get('execution_attestation_sha256'))
+            receipt.get('execution_attestation_sha256'), source_files)
     if exception_ref:
         return _verify_execution_exception(
             repo, receipt, target_commit, goal_id, criterion_id, exception_ref,
-            receipt.get('execution_exception_sha256'))
+            receipt.get('execution_exception_sha256'), source_files)
+    if receipt.get('trust') == 'isolated_local_attestation':
+        try:
+            path = signed_attestation_path(repo, receipt.get('receipt_id'))
+        except PMError as exc:
+            return _provenance_reject('attestation', str(exc))
+        if source_files is not None or path.exists() or path.is_symlink():
+            return _verify_execution_attestation(repo, receipt, target_commit, str(path), None, source_files)
+        return _provenance_reject(None, '隔离收据等待受保护签名。授权方可用 execution-attestation request 准备签名载荷。')
     return _provenance_reject(
         None, '人类例外缺失：收据没有可验证的执行 attestation，也没有人类签名例外')
 
@@ -701,7 +812,7 @@ _SENSITIVE_ENV = ('TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'API_KEY', 'APIKEY',
                   'CREDENTIAL', 'QODER', 'GITHUB', 'GH_', 'OPENAI', 'ANTHROPIC',
                   'DEEPSEEK', 'HF_', 'AWS_', 'AZURE', 'SSH_AUTH_SOCK', 'KRB5',
                   'PROJECT_MEMORY_TRUST_ANCHOR', 'PROJECT_MEMORY_OPENSSL',
-                  'PROJECT_MEMORY_APPROVAL_ANCHOR')
+                  'PROJECT_MEMORY_APPROVAL_ANCHOR', 'PROJECT_MEMORY_EXECUTION_ANCHOR')
 
 
 def _sensitive_env_name(name: str) -> bool:
@@ -732,15 +843,26 @@ def _local_env(tree_dir: Path, extra_env: dict | None) -> dict:
     return env
 
 
+def trusted_backend_status(backend: str = 'auto', wsl_distro: str | None = None) -> tuple[str, bool, str]:
+    if backend not in ('auto', 'linux', 'wsl'):
+        raise PMError('可信执行后端必须是 auto、linux 或 wsl')
+    if backend == 'linux' and wsl_distro:
+        raise PMError('Linux 本机执行后端不能指定 --wsl-distro')
+    native_linux = (backend == 'linux' or
+                    (backend == 'auto' and sys.platform == 'linux' and not wsl_distro
+                     and not trusted_exec._native_wsl_distro()))
+    available, reason = linux_exec.available() if native_linux else trusted_exec.wsl_available(wsl_distro)
+    return ('linux' if native_linux else 'wsl'), available, reason
+
+
 def run_command(repo: Path, command, commit_sha: str | None = None, *,
                 executed_by: str = 'unknown-agent', timeout: int = 900,
                 extra_env: dict | None = None, mode: str = 'local',
                 wsl_distro: str | None = None, subject: str | None = None,
-                changed_at: str | None = None) -> dict:
+                changed_at: str | None = None, trusted_backend: str = 'auto') -> dict:
     """Execute a command inside a fresh commit snapshot and persist a receipt.
 
-    ``mode='trusted'`` requires a working WSL2 namespace sandbox and never falls
-    back to a plain child process.  ``mode='local'`` stays available for normal
+    ``mode='trusted'`` requires an available namespace backend. ``mode='local'`` stays available for normal
     development but its receipt is explicitly labelled untrusted.
     """
     executed_by = str(executed_by or '').strip() or 'unknown-agent'
@@ -762,10 +884,14 @@ def run_command(repo: Path, command, commit_sha: str | None = None, *,
         raise PMError('timeout 必须是正整数秒')
     if mode == 'trusted' and extra_env:
         raise PMError('可信执行不接受 extra_env：环境变量只能来自启动器 allowlist')
+    if trusted_backend not in ('auto', 'linux', 'wsl') or (mode != 'trusted' and trusted_backend != 'auto'):
+        raise PMError('--trusted-backend 只能用于 --trusted 执行')
+    native_linux = False
     if mode == 'trusted':
         # Check the launcher before writing anything: a blocked run must not
         # leave snapshots or logs behind that look like partial evidence.
-        available, reason = trusted_exec.wsl_available(wsl_distro)
+        selected, available, reason = trusted_backend_status(trusted_backend, wsl_distro)
+        native_linux = selected == 'linux'
         if not available:
             raise PMError(f'可信执行不可用（fail-closed，不回退普通子进程）：{reason}')
     for name, label in (('snapshots', '快照目录'), ('logs', '日志目录'), ('receipts', '收据目录')):
@@ -795,9 +921,12 @@ def run_command(repo: Path, command, commit_sha: str | None = None, *,
     attestation_path = None
     command_timer = time.perf_counter()
     if mode == 'trusted':
-        trusted = trusted_exec.run_trusted(
-            repo, tree_dir, receipt_id, command_text, timeout=timeout,
-            distro=wsl_distro, extra_env=extra_env)
+        if native_linux:
+            trusted = linux_exec.run_trusted(repo, tree_dir, receipt_id, command_text, timeout=timeout)
+        else:
+            trusted = trusted_exec.run_trusted(
+                repo, tree_dir, receipt_id, command_text, timeout=timeout,
+                distro=wsl_distro, extra_env=extra_env)
         stdout, stderr, exit_code = trusted['stdout'], trusted['stderr'], trusted['exit_code']
         attestation = trusted['attestation']
         attestation_path = trusted['attestation_path']
@@ -839,20 +968,23 @@ def run_command(repo: Path, command, commit_sha: str | None = None, *,
     finished = finished_clock.isoformat(timespec='seconds')
     log_path = log_dir / f'{receipt_id}.log'
     cwd_label = f'{tree_dir} (local, no isolation)' if mode == 'local' else '/opt/root (wsl2 namespace)'
+    if native_linux:
+        cwd_label = '/work (Linux namespace)'
     body = (f'$ {command_text}\n[cwd={cwd_label}]\n'
             f'--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}\n'
             f'[exit_code={exit_code}]\n')
     log_path.write_text(body, encoding='utf-8')
     log_rel = log_path.relative_to(repo).as_posix()
     if mode == 'trusted':
-        isolation = {
-            'mode': trusted_exec.MODE, 'os_isolation': True,
-            'sandbox': 'wsl2-user-mount-pid-net-namespace',
-            'distro': attestation.get('distro') if attestation else wsl_distro,
-            'snapshot_wsl': attestation.get('snapshot') if attestation else None,
-        }
+        backend = linux_exec if native_linux else trusted_exec
+        isolation = {'mode': backend.MODE, 'os_isolation': True, 'sandbox': backend.MODE}
+        if native_linux:
+            isolation['snapshot_path'] = attestation['snapshot']
+        else:
+            isolation['distro'] = attestation.get('distro') if attestation else wsl_distro
+            isolation['snapshot_wsl'] = attestation.get('snapshot') if attestation else None
         provenance = {
-            'kind': 'trusted_launcher', 'launcher': 'project_memory.trusted_exec',
+            'kind': 'trusted_launcher', 'launcher': backend.__name__,
             'attested': True, 'trusted': False,
             'reason': ('隔离由启动器 attestation 记录，但 attestation 位于仓库内，'
                        '没有外部签名来源；不能证明收据未被同权限 Agent 改写'),

@@ -55,6 +55,7 @@ project-memory init --repo /path/to/repo --install both
 ```bash
 project-memory init --repo /path/to/workspace --install none --profile overlay \
   --docs-root doc/new_doc \
+  --entry-doc doc/new_doc/CURRENT_STATE.md \
   --mirror-root pro2-mixed-training/docs/project-docs \
   --legacy-root doc/_legacy_2026-10-23
 ```
@@ -63,7 +64,7 @@ project-memory init --repo /path/to/workspace --install none --profile overlay \
 
 `full` 还会写 GitHub 模板、INDEX、CURRENT_STATE、架构占位和 `.github/workflows/project-memory-check.yml`，并把 `entry_doc` 指向生成的 CURRENT_STATE。这个模板不带 `last_verified_at`，填写的人核对之后自己补。
 
-overlay 不写文档占位，所以要自己补一篇当前状态文档，再设置 `entry_doc`。
+overlay 可用 `--entry-doc` 在首次接入时配置规范根内的 Markdown 入口。已有文件保留原样，缺失时生成 `draft`。核对内容的人在审查通过后设置 `current` 和 `last_verified_at`。省略此参数时入口留空，待团队选定后配置。重复执行 `init` 时，`--entry-doc` 若与配置相同，可以补回缺失的草稿。
 
 `init` 不覆盖已有文件，也不配置 GitHub Ruleset。检查 `.github/CODEOWNERS.example`，真正的 CODEOWNERS 通过 PR 单独配置。
 
@@ -219,7 +220,7 @@ project-memory run resume --repo . --task 325 --goal G-AUTH
 | `needs_human` | 多个活跃执行或需要人工裁决 | 2 |
 | `stale_base` | 基准提交不在当前 HEAD 历史中 | 2 |
 
-`resume_ready` 只表示记录齐全，不证明前一个 Agent 的声明为真。继续之前核对 `checks`、handoff 中的提交和测试，以及未关闭的缺陷。默认选择最近的 executor，不会把 verifier run 当成接手对象；没有 handoff 但有检查点时使用最近检查点。1.1 旧 handoff 仍可读，但会降级并给出警告。执行标记为 `verified` 但验证绑定的提交已不是当前 HEAD 时，返回 `needs_human`，不会返回 `verified`。
+`resume_ready` 表示可读到工作进度。继续前核对 `checks`、提交、测试和未关闭的缺陷。默认优先选择活跃的 executor。进度依次读取当前 run 的 handoff、当前 run 的最新检查点、同一 Goal 和任务下已结束 executor 的 handoff。`progress_head_sha` 是所选进度记录的提交，`head_sha` 来自 run。上一份交接同时保留在 `inherited_handoff`。1.1 旧 handoff 缺失的字段会附带提示。已验证的执行遇到 HEAD 变化时返回 `needs_human`。
 
 换模型或换会话时创建新的 run ID，新 run 的 `base-sha` 指向前一个 head。不要覆盖旧 run。
 
@@ -247,10 +248,22 @@ project-memory verify --repo . \
   --target-run run-dev-1 --verifier-run run-verify-1 \
   --standard '认证绕过与凭据处理审查' \
   --verdict pass --evidence-level locally_observed \
-  --test-receipt .project-memory/receipts/EXE-<id>.json \
-  --criterion-evidence criterion-evidence.json \
-  --expected-sha <被验证执行的head SHA>
+  --test-receipt EXE-ID \
+  --covers C1 '无令牌请求的断言检查了 HTTP 401' \
+  --expected-sha TARGET_SHA --dry-run
 ```
+
+用实际收据 ID 和完整提交 SHA 替换示例值。每条 `--covers ID '说明'` 对应一项必达标准。验证器读取 Goal、执行和收据，填入命令、日志和退出码等绑定字段，并保留覆盖说明待人工复核。移除 `--dry-run` 可保存待审记录。一个收据用于多项标准时逐项传入。不同收据、外部证据或已有结构化映射使用 `--criterion-evidence`。
+
+维护者可以从 `status` 找到当次验证，再用 `project-memory verification review --repo . --task TASK --id VER` 查看记录摘要、提交、覆盖说明和待补的执行来源。加 `--format json` 可读取结构化阻塞项。报告生成成功时退出 0，签名验收由受保护流程判定。
+
+用 `test-run --trusted` 生成隔离收据。Windows 和 WSL2 默认使用 WSL 后端，Linux 主机默认使用系统 Bubblewrap。Linux 要求执行器允许无特权 user namespace。需要指定时使用 `--trusted-backend linux` 或 `--trusted-backend wsl`。预检失败时记录 `BLOCKED` 和原因。
+
+试点前在执行者工作区运行 `verification preflight --role executor`，使用与实际验证相同的隔离后端。复核者用 `verification preflight --role reviewer` 检查受保护公钥，使用 `verification probe-request --output PROBE` 生成探测文件。授权签名方签署原始字节后，用 `verification preflight --role reviewer --probe PROBE --signature SIG` 核验往返。`ready` 退出 0，其余预检状态退出 2。探测结论只用于本次环境的准备检查。
+
+团队启用受保护的 `PROJECT_MEMORY_EXECUTION_ANCHOR` 或受保护 CI 中的 `PROJECT_MEMORY_EXECUTION_ANCHOR_JSON` 后，独立执行签名按 `--role execution-signer` 完成探测，覆盖签名仍用 `--role reviewer`。接收验证包、回传包和评估 Goal 的环境要配置对应公钥。执行变量已设置但验签配置不可用时，先处理执行公钥。独立模式下的人类执行例外由独立审批锚核验。
+
+换工作区时，执行方用 `verification export --task TASK --id VER --output DIRECTORY` 打包待复核草稿、Goal 定义、两份执行记录及所引用的收据。接手者在同一 Git 仓库的对应提交运行 `verification import --bundle DIRECTORY`，再用原任务和验证 ID 继续复核。导入会核对摘要、拒绝覆盖冲突，并以 `proposed` 登记缺失的 Goal。只移交收据时使用 `receipt export --receipt RECEIPT_ID --output DIRECTORY` 与 `receipt import --bundle DIRECTORY`。接收方的受保护信任锚负责核验分离签名。
 
 证据级别：
 
@@ -265,7 +278,9 @@ CLI 的 `verify --evidence-level` 接受 `agent_claimed` 与 `locally_observed`�
 
 CLI 不再完全离线：`verify --pr` 会通过 GitHub REST 读取 CI，失败、pending、空或截断、head 不匹配或缺配置都降级为 `agent_claimed`；review 仍不被抓取或认证，`human_approved` 仍是调用方声明。验证拒绝的情况：自己验证自己、验证者不是 `role=verifier`、agent/model/session 三项都相同、目标执行还没结束、当前 HEAD 已变化、`--expected-sha` 与目标 head 不一致、有 high 级发现时要求 pass。验证记录绑定 `target_head_sha`；事后改代码不会自动让旧验证继续有效。验证记录只能用于同一 Goal 的证据，不能跨 Goal 复用。
 
-本地 CLI 写出的记录最多是 `MANUAL_REVIEW_REQUIRED`，`verified=false`，不会把执行升级为 `verified`，也不能满足 Goal；只有仓库外受保护信任锚对记录签名并通过 `PROJECT_MEMORY_TRUST_ANCHOR` 验证后，才可能成为 `VERIFIED`。没有配置信任锚时，这是预期的 fail-closed 结果。
+`verify` 写出的通过记录停在 `MANUAL_REVIEW_REQUIRED`。执行来源已认证后，由授权复核者先核对 `verification review`，随后用 `verification request --task TASK --id VER --confirm C1 --output REQUEST` 导出待签文件。每个必达标准各确认一次。授权复核者在仓库外签署原始请求文件，通过 `verification attach --task TASK --id VER --request REQUEST --signature SIGNATURE` 导入。导入使用受保护的验证信任锚，提交、收据、执行或判据变化时需重新核对。
+
+异地复核完成后，复核者用 `verification export-result --task TASK --id VER --output RESULT.json` 回传签名。维护者在保留原草稿和收据的对应提交运行 `verification import-result --bundle RESULT.json`，由本地信任锚验签。随后用 `goal evidence --id GOAL --all-confirmed --kind verification --ref VER` 一次登记签名确认的判据。批量登记在任一判据无法核验时保留原 Goal。Goal 状态转换仍由授权人处理。
 
 发现写入 JSON 文件：
 
@@ -403,6 +418,18 @@ run ID 不可复用。相同内容重试是幂等的；状态发生变化就换�
 
 ## 完成检查
 
+已导入签名复核结果并登记 Goal 证据时，可以直接使用验证 ID。
+
+```bash
+project-memory finish --repo . --task TASK --verification VER --scope local \
+  --docs-impact not-applicable --docs-justification '本次在已确认提交上验收现有规范文档' \
+  --format markdown --require-ready
+```
+
+本地报告核对当前提交及其执行收据、覆盖签名、各必达标准引用、文档影响和高严重度知识审计。通过时给出 `ready_for_local_review`。PR 报告用 `--scope pull-request` 或默认范围，再提供 `--pr NUMBER --slug OWNER/REPO --approval-record PATH`，额外核对同仓库同提交的合并记录、实时 CI 检查及签名的提交审批。默认输出 JSON，`--require-ready` 在存在待处理项时退出 2。
+
+旧任务仍可生成证据清单。
+
 ```bash
 project-memory finish --repo . --issue-file issue.json \
   --pr-file pr.json \
@@ -415,7 +442,7 @@ project-memory finish --repo . --issue-file issue.json \
 
 支持 `--docs-impact not-applicable --docs-justification '...至少 12 个字符...'`。
 
-`finish` 不执行测试，不独立验证人工声明，也不关闭 Issue。有实时访问时优先用 `--issue 325 --pr 342 --slug ORG/REPO`。
+旧版清单根据已提供的材料生成。Issue 的关闭仍由授权人决定。有实时访问时优先用 `--issue 325 --pr 342 --slug ORG/REPO`。
 
 只有同时有测试命令、整数退出码 0 和存在的本地日志，测试门禁才 pass。单独的 `--test-evidence` 文本只是 `agent_claimed`。PR 合并门禁只有在实时 GitHub API 确认时才 pass，离线快照报 unknown。文档影响使用实时 API 文件列表，快照报 unknown。审查只有 review URL 加 `approved` 才 pass，单独的 `--reviewed-by` 报 unknown。`ci_evidence` 缺失或失败会阻断 ready。即使建议是 ready，也仍然从属于 GitHub 审查和分支保护。
 

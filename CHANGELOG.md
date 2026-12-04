@@ -4,15 +4,35 @@
 
 ## [Unreleased]
 
+当前本地候选构建使用 `1.3.0`，便于和已发布的 `1.2.1` 一起安装、升级和核对证据。公开发布事实以实际 tag 与 Release 为准。
+
 ### 新增
 
+- `verify --covers` 支持使用单份收据逐项填写覆盖说明。待复核验证会出现在 `status`，方便维护者按提交和任务查看。
+- `verification review` 为维护者汇总指定验证的提交、摘要、判据覆盖、收据来源和复核阻塞项。
+- `execution-attestation request` 和 `attach` 为已生成的隔离收据接入仓库外签名。签名独立保存，已有收据及验证摘要保持一致。
+- `verification request` 与 `attach` 支持对必达标准逐项确认，导入受保护的覆盖复核签名后可用于目标评估。
+- `verification export` 与 `import` 将待复核草稿、Goal 判据、两份执行记录和关联收据交给同一提交的新检出，支持重复导入和冲突检查。
+- `verification export-result` 与 `import-result` 把覆盖复核和执行来源签名回传给持有原草稿的工作区。`goal evidence --all-confirmed` 一次登记签名确认的全部必达标准。
+- `verification preflight` 检查执行者的隔离后端或复核者的公钥与签名往返。`verification probe-request` 生成绑定当前提交和公钥的限时探测请求。
+- 可为执行来源配置独立受保护公钥。角色预检分别校验执行与复核签名，独立模式下由审批公钥校验人类执行例外。
+- `receipt export` 与 `import` 支持跨检出目录移交收据、日志、快照和已有的来源签名，并核对仓库身份和证据摘要。
+- `test-run --trusted` 支持通过 Bubblewrap 在 Linux 本机生成可移交、可签名的隔离收据。Windows 和 WSL2 保留原有后端。
+- 新快照在不同操作系统使用相同的路径顺序和摘要算法。旧版 Windows 与 POSIX 收据仍可按原摘要校验。
+- `doctor` 为已有 `docs/` 或 `doc/` 的仓库提供 overlay 接入命令。首次接入可通过 `--entry-doc` 绑定入口 Markdown，缺失时生成待核查草稿。
 - `test-run` 收据记录改动到验证耗时与 monotonic 命令执行时长；默认以被验证提交的 committer timestamp 为起点，也可用 `--changed-at` 显式指定。新增只读 `timing report`，汇总 JSON/Markdown 耗时指标并分流旧格式与无效收据。
 - 新增只读 `status` 与 `doctor`：从 canonical 记录派生一屏阻塞、下一步、入口新鲜度、验证效率和接入自检，不建立第二份事实，也不自动修复或执行测试。
 - 新增可选 `--response-profile compact` 与 `--json-errors`，为 Agent 提供明确标注的有损输出预算和结构化错误恢复信息；默认 `full` 与既有人类错误格式保持不变。
 - 新增可选 stdio MCP 适配器 `mcp`，只开放状态、词法检索和验证耗时三个只读工具，不提供写入、命令执行、审批或合并能力。
+- `finish --verification` 支持读取签名验证、执行收据和 Goal 证据生成收尾报告。维护者可以使用 `--scope local` 检查本地试点，PR 收尾还会核对同一仓库、同一提交的实时合并记录、CI 和提交审批。
 
 ### 修复
 
+- 重复运行 `init` 沿用现有文档布局，补装工具与 Skill 时保留配置和入口。Windows PowerShell 快速开始和 `doctor` 恢复命令支持原生启动器。
+- 跨会话接续优先读取本次执行的最新检查点，并按实际恢复资料核对 Git 提交。
+- Windows 构建的 wheel 与 sdist 保留 POSIX 启动器的执行权限。Windows 深目录中的提交快照支持长路径，WSL 内隔离执行使用当前发行版的本地路径。
+- `status` 将历史批准目标和实际待安排执行的目标分别显示。发布构建在生成来源证明前核对 wheel、sdist 与版本 tag。
+- 仓库跟踪验证审计账本时，新验证仍会进入待复核队列。验证写入账本产生的变化不再导致该验证立即过期；其他受 Git 跟踪的改动仍会触发过期检查。
 - 状态、耗时与 MCP 读取在 Windows GBK stdin、目录联接或配置文件链接越界、畸形记录、极端数值、Git 缺失和时区排序场景下失败关闭或保持服务可用；MCP 单个请求异常不再终止服务；入口核查日期只接受完整 `YYYY-MM-DD`，避免把带时间的非法值误判为新鲜。
 - 产品与 Agent 契约收口：MCP 工具错误保留结构化 `PMError`，检索条数限制不再截掉条内证据，耗时 `limit` 只限制最近记录而不截断 `by_command`、`invalid` 与汇总；blocked Goal 的恢复动作、详情上限和总数保持一致，展示上限挤出活跃目标时 Markdown 明确提示；离线恢复命令改用当前解释器绝对路径与隔离式 vendored 启动，不再依赖裸 `python` 或 `PYTHONPATH`，vendored 自我同步改为切换新分发目录的提示；`sync-tooling` 拒绝源目录与目标目录相同。
 - 首次使用与恢复路径：恢复动作固定指向请求的绝对仓库路径并优先复用原生启动器，含空格路径与从其他目录执行已实测；不再建议 `git add .`，区分 Git 缺失和无 HEAD；`--json-errors` 同时覆盖参数错误（`INVALID_ARGUMENTS`），状态非法 `limit` 给出 `INVALID_LIMIT`；批准目标和入口核查提示消除歧义，文档与初始化生成的 CI 统一使用受信启动器或隔离加载；Git 恢复命令固定目标仓库，Skill 的 `pm.sh` 忽略宿主 `PYTHONPATH`，错误退出码与教程目录顺序已和真实行为对齐。

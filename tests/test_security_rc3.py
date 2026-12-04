@@ -154,6 +154,26 @@ class SecurityRc3Test(unittest.TestCase):
             self.assertEqual(archive_sentinel.read_bytes(), b'archive-sentinel')
             self.assertEqual(manifest_sentinel.read_bytes(), b'manifest-sentinel')
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows snapshot path regression')
+    def test_snapshot_reuses_a_tree_with_long_windows_paths(self):
+        name = 'component-' + 'x' * max(1, 218 - len(str(self.repo)))
+        relative = Path('deep') / name / 'proof.txt'
+        target = self.repo / relative
+        target.parent.mkdir(parents=True)
+        target.write_text('long path\n', encoding='utf-8')
+        self.git('add', '--', relative.as_posix())
+        self.git('commit', '-qm', 'deep source file')
+        commit = git_sha(self.repo)
+        snapshots = self.repo / '.project-memory/snapshots'
+        try:
+            manifest = create_snapshot(self.repo, commit)
+            member = snapshots / manifest['snapshot_id'] / 'tree' / relative
+            self.assertGreater(len(str(member)), 259)
+            self.assertIn(relative.as_posix(), manifest['files'])
+            self.assertEqual(create_snapshot(self.repo, commit), manifest)
+        finally:
+            shutil.rmtree(execution._snapshot_io_path(snapshots), ignore_errors=True)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows process-tree regression')
     def test_timeout_terminates_windows_child_process_tree(self):
         with tempfile.TemporaryDirectory(prefix='pm-timeout-') as other:
@@ -450,7 +470,7 @@ class SecurityRc3Test(unittest.TestCase):
                 if (self.repo / '.project-memory/snapshots').is_dir() else set()
             with self.assertRaises(PMError) as ctx:
                 run_command(self.repo, ['python3', '-c', 'print(1)'], self.base,
-                            mode='trusted')
+                            mode='trusted', trusted_backend='wsl')
             self.assertIn('可信执行不可用', str(ctx.exception))
             after = set((self.repo / '.project-memory/receipts').glob('*.json')) \
                 if (self.repo / '.project-memory/receipts').is_dir() else set()

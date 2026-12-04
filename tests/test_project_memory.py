@@ -1524,21 +1524,74 @@ class CoordinationTest(unittest.TestCase):
         self.assertIsNone(run.get('handoff'))
 
     def test_resume_inherits_previous_handoff_after_model_switch(self):
+        from unittest.mock import patch
+
         self.make_goal()
         (self.repo / 'test.log').write_text('ok\n', encoding='utf-8')
-        self.start(run_id='run-a', model='auto')
-        finish_run(self.repo, '325', 'run-a', ['stage one'], ['verify'], head_sha=self.base,
-                   tests=[{'command': 'pytest', 'exit_code': 0, 'log': 'test.log'}],
-                   next_actions=['run independent verification'])
-        self.start(run_id='run-b', model='qwen3.8-flash')
-        resumed = resume_run(self.repo, '325', 'run-b')
+        with patch('project_memory.coordination.utc_now', return_value='2026-11-30T05:00:00+00:00'):
+            self.start(run_id='run-z', model='auto')
+            finished = finish_run(self.repo, '325', 'run-z', ['stage one'], ['verify'], head_sha=self.base,
+                                  tests=[{'command': 'pytest', 'exit_code': 0, 'log': 'test.log'}],
+                                  next_actions=['run independent verification'])
+            self.start(run_id='run-a', model='qwen3.8-flash')
+        resumed = resume_run(self.repo, '325', 'run-a')
         self.assertEqual(resumed['status'], 'resume_ready')
-        self.assertEqual(resumed['run_id'], 'run-b')
+        self.assertEqual(resumed['run_id'], 'run-a')
         self.assertEqual(resumed['model']['id'], 'qwen3.8-flash')
-        self.assertEqual(resumed['handoff_inherited_from'], 'run-a')
+        self.assertEqual(resumed['handoff_inherited_from'], 'run-z')
         self.assertEqual(resumed['remaining'], ['verify'])
         self.assertEqual(resumed['next_actions'], ['run independent verification'])
-        self.assertTrue(any('继承自 run-a' in w for w in resumed['warnings']))
+        self.assertTrue(any('继承自 run-z' in w for w in resumed['warnings']))
+
+        checkpoint_head = self.commit('phase-two.txt')
+        checkpoint_run(self.repo, '325', 'run-a', ['verified baseline'], ['document result'],
+                       evidence=['phase-two.txt'])
+        resumed = resume_run(self.repo, '325', 'run-a')
+        self.assertEqual(resumed['status'], 'resume_ready')
+        self.assertEqual(resumed['completed'], ['verified baseline'])
+        self.assertEqual(resumed['remaining'], ['document result'])
+        self.assertEqual(resumed['next_actions'], [])
+        self.assertEqual(resumed['evidence'], ['phase-two.txt'])
+        self.assertEqual(resumed['inherited_handoff']['remaining'], finished['handoff']['remaining'])
+        self.assertEqual(resumed['inherited_handoff']['tests'], finished['handoff']['tests'])
+        self.assertEqual(resumed['handoff_inherited_from'], 'run-z')
+        self.assertEqual(resumed['head_sha'], self.base)
+        self.assertEqual(resumed['progress_head_sha'], checkpoint_head)
+        head_check = next(check for check in resumed['checks'] if check['id'] == 'head_matches_current')
+        self.assertEqual(head_check['status'], 'pass')
+        self.assertFalse(any('与当前 HEAD 不同' in warning for warning in resumed['warnings']))
+
+        self.commit('further-change.txt')
+        resumed = resume_run(self.repo, '325', 'run-a')
+        head_check = next(check for check in resumed['checks'] if check['id'] == 'head_matches_current')
+        self.assertEqual(head_check['status'], 'warn')
+
+    def test_resume_keeps_handoffs_and_conflicts_within_the_selected_goal(self):
+        self.make_goal('G-1')
+        self.make_goal('G-2')
+        self.start(run_id='run-a')
+        finish_run(self.repo, '325', 'run-a', ['G-1 work'], ['G-1 next step'])
+        self.start(goal='G-2', run_id='run-b')
+
+        resumed = resume_run(self.repo, '325')
+        self.assertEqual(resumed['status'], 'needs_handoff')
+        self.assertEqual(resumed['goal_id'], 'G-2')
+        self.assertEqual(resumed['remaining'], [])
+        self.assertIsNone(resumed['handoff_inherited_from'])
+        self.assertIsNone(resumed['inherited_handoff'])
+
+        self.start(run_id='run-c')
+        checkpoint_run(self.repo, '325', 'run-b', ['G-2 work'], ['G-2 next step'])
+        unscoped = resume_run(self.repo, '325')
+        self.assertEqual(unscoped['status'], 'needs_human')
+        self.assertIn('--goal', unscoped['next_actions'][0])
+        resumed = resume_run(self.repo, '325', 'run-b')
+        self.assertEqual(resumed['status'], 'resume_ready')
+        self.assertEqual(resumed['remaining'], ['G-2 next step'])
+        self.start(goal='G-2', run_id='run-d')
+        resumed = resume_run(self.repo, '325', 'run-b')
+        self.assertEqual(resumed['status'], 'needs_human')
+        self.assertTrue(any('run-b' in w and 'run-d' in w and 'run-c' not in w for w in resumed['warnings']))
 
     def test_resume_detects_stale_base(self):
         origin = self.git('branch', '--show-current').stdout.strip()
@@ -1953,6 +2006,87 @@ class CoordinationTest(unittest.TestCase):
         self.assertEqual(result['receipt']['exit_code'], 7)
         self.assertTrue((self.repo / result['log']).is_file())
 
+    def test_cli_verify_covers_two_criteria_with_one_receipt(self):
+        create_goal(self.repo, 'G-1', 'CLI coverage', '', 'parsed data', 'owner',
+                    ['保留顺序', '忽略空条目'])
+        receipt = self.receipt()
+        self.prepare_passable(receipt=receipt)
+        verify = ('verify', '--target-run', 'run-target', '--verifier-run', 'run-verifier',
+                  '--standard', 'CLI coverage', '--verdict', 'pass',
+                  '--evidence-level', 'locally_observed',
+                  '--test-receipt', receipt['receipt']['receipt_id'], '--expected-sha', self.base)
+        first = ('--covers', 'C1', '断言比较未排序的输入和输出')
+        second = ('--covers', 'C2', '断言清理空白并忽略空值')
+
+        incomplete = self.cli(*verify, *first, '--dry-run', expect=2)
+        self.assertEqual(incomplete['status'], 'PARTIAL_COVERAGE')
+        self.assertEqual(incomplete['mapping']['missing'], ['C2'])
+        preview = self.cli(*verify, *second, *first, '--dry-run', expect=2)
+        self.assertEqual(preview['status'], 'MANUAL_REVIEW_REQUIRED')
+        self.assertFalse(preview['verified'])
+        self.assertFalse((self.repo / preview['path']).exists())
+        self.assertFalse((self.repo / '.project-memory/audit').exists())
+        rows = preview['verification']['criterion_evidence']
+        self.assertEqual([row['criterion_id'] for row in rows], ['C1', 'C2'])
+        self.assertEqual([row['criterion_description'] for row in rows], ['保留顺序', '忽略空条目'])
+        self.assertEqual([row['coverage_claim'] for row in rows], [first[-1], second[-1]])
+        self.assertEqual(len({row['evidence_id'] for row in rows}), 2)
+        for row in rows:
+            self.assertEqual(row['target_commit_sha'], self.base)
+            self.assertEqual(row['coverage_review_status'], 'unconfirmed')
+            self.assertEqual(row['evidence_receipt'], receipt['path'])
+            self.assertEqual(row['independent_verifier'], 'verifier-agent')
+            self.assertTrue(row['receipt_integrity_valid'])
+
+        saved = self.cli(*verify, *first, *second, expect=2)
+        self.assertTrue(saved['created'])
+        self.assertEqual(saved['verification']['criterion_evidence'], rows)
+        self.assertTrue((self.repo / saved['path']).is_file())
+        replay = self.cli(*verify, *second, *first, expect=2)
+        self.assertFalse(replay['created'])
+        self.assertEqual(replay['path'], saved['path'])
+        run = self.cli('run', 'resume', '--task', '325', '--run-id', 'run-target')
+        self.assertEqual(run['status'], 'resume_ready')
+        incomplete_record = {**saved['verification'], 'verification_id': 'VER-INCOMPLETE'}
+        del incomplete_record['task']
+        (self.repo / saved['path']).with_name('VER-INCOMPLETE.json').write_text(
+            json.dumps(incomplete_record), encoding='utf-8')
+        status = self.cli('status', '--format', 'json')
+        self.assertEqual(status['summary']['pending_verification_reviews'], 1)
+        review_id = saved['verification']['verification_id']
+        self.assertEqual(status['verification_reviews'][0]['verification_id'], review_id)
+        self.assertEqual(status['verification_reviews'][0]['target_run'], 'run-target')
+        self.commit('changed-after-review.txt')
+        status = self.cli('status', '--format', 'json')
+        self.assertEqual(status['summary']['pending_verification_reviews'], 0)
+
+    def test_verify_covers_rejects_invalid_claims_and_cross_goal_receipts(self):
+        self.make_goal()
+        first = self.prepare_passable()
+        for claims, error in [
+            ([('C1', '   ')], '不能为空'),
+            ([('C2', '说明')], '必达标准'),
+            ([('C1', '第一条'), ('C1', '第二条')], '重复'),
+        ]:
+            with self.subTest(claims=claims), self.assertRaisesRegex(PMError, error):
+                verify_run(self.repo, **first, coverage_claims=claims, dry_run=True)
+        with self.assertRaisesRegex(PMError, '要求 pass'):
+            verify_run(self.repo, **dict(first, verdict='fail'), coverage_claims=[('C1', '说明')])
+        with self.assertRaisesRegex(PMError, '要求 pass'):
+            verify_run(self.repo, **dict(first, target_run='run-target', test_receipt=None),
+                       coverage_claims=[('C1', '说明')])
+        record = verify_run(self.repo, **first, coverage_claims=[('C1', '该项断言通过')])
+        self.assertEqual(record['status'], 'MANUAL_REVIEW_REQUIRED')
+        self.make_goal('G-2')
+        self.start(goal='G-2', run_id='second-target', task='other')
+        finish_run(self.repo, 'other', 'second-target', ['done'], [], head_sha=self.base)
+        self.start(goal='G-2', run_id='second-verifier', task='other',
+                   agent='reviewer', role='verifier')
+        with self.assertRaisesRegex(PMError, '已被其他 Goal 使用'):
+            verify_run(self.repo, **dict(first, target_run='second-target',
+                                        verifier_run='second-verifier'),
+                       coverage_claims=[('C1', '该项断言通过')], dry_run=True)
+
     def test_cli_goal_run_verify_reconcile_end_to_end(self):
         (self.repo / 'test.log').write_text('ok\n', encoding='utf-8')
         self.cli('init', '--install', 'none')
@@ -2293,6 +2427,38 @@ class CoordinationTest(unittest.TestCase):
         self.assertTrue(_verification_current(self.repo, result['verification']))
         (self.repo / 'README.md').write_text('changed', encoding='utf-8')
         self.assertFalse(_verification_current(self.repo, result['verification']))
+
+    def test_tracked_verification_audit_append_keeps_review_current(self):
+        ledger = self.repo / '.project-memory/audit/verification_attempts.jsonl'
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text('', encoding='utf-8')
+        self.git('add', ledger.relative_to(self.repo).as_posix())
+        self.git('commit', '-qm', 'track the verification ledger')
+        self.base = git_sha(self.repo)
+        self.make_goal()
+        args = self.prepare_passable()
+
+        result = verify_run(self.repo, criterion_evidence=self.criterion_mapping(), **args)
+        record = result['verification']
+        self.assertTrue(ledger.read_text(encoding='utf-8'))
+        self.assertIn(ledger.relative_to(self.repo).as_posix(),
+                      self.git('status', '--porcelain', '--untracked-files=no').stdout)
+        review_args = ('verification', 'review', '--task', '325', '--id', record['verification_id'],
+                       '--format', 'json')
+        self.assertTrue(self.cli(*review_args)['current'])
+        status = self.cli('status', '--format', 'json')
+        self.assertEqual(status['summary']['pending_verification_reviews'], 1)
+
+        from project_memory.coordination import _verification_current
+        legacy_tests = dict(record['checks']['tests'])
+        del legacy_tests['tracked_change_scope']
+        legacy_record = {**record, 'checks': {**record['checks'], 'tests': legacy_tests}}
+        self.assertFalse(_verification_current(self.repo, legacy_record))
+
+        (self.repo / 'README.md').write_text('changed', encoding='utf-8')
+        self.assertFalse(self.cli(*review_args)['current'])
+        status = self.cli('status', '--format', 'json')
+        self.assertEqual(status['summary']['pending_verification_reviews'], 0)
 
     def test_t05_standard_is_part_of_identity(self):
         self.make_goal()

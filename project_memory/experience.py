@@ -15,8 +15,10 @@ from pathlib import Path
 
 from . import __version__
 from .agent_contract import output_stats
+from .bootstrap import TOOL_ROOT, sync_tooling
 from .common import PMError, ensure_inside_repo, frontmatter, git_sha_optional, utc_now
-from .coordination import ACTIVE_RUN_STATUSES, iter_defects, iter_goals, iter_runs
+from .coordination import (ACTIVE_RUN_STATUSES, _record_verified, _verification_current,
+                           iter_defects, iter_goals, iter_runs, iter_verifications)
 from .knowledge import audit, load_config
 from .timing import timing_report
 
@@ -24,6 +26,7 @@ STATUS_SCHEMA = '1.0'
 STATUS_KIND = 'project_status_report'
 DOCTOR_SCHEMA = '1.0'
 DOCTOR_KIND = 'setup_doctor_report'
+CLI_ENTRY_FILES = ('__init__.py', '__main__.py', 'cli.py', 'experience.py')
 
 
 def _shell_quote(value: str) -> str:
@@ -39,7 +42,7 @@ def _windows_needs_encoding(argv: list[str], *, python_env: bool = False,
     command_values = [*argv, sys.executable] if python_env else argv
     visible_values = [value for index, value in enumerate(command_values)
                       if index not in opaque_indexes]
-    return any(re.search(r'[%!^&|<>()"\r\n]', arg) for arg in visible_values)
+    return any(re.search(r'''[%!^&|<>()"'$`\r\n]''', arg) for arg in visible_values)
 
 
 def _command(argv: list[str], *, python_env: bool = False,
@@ -47,18 +50,24 @@ def _command(argv: list[str], *, python_env: bool = False,
     if os.name != 'nt':
         assignment = f'PROJECT_MEMORY_PYTHON={shlex.quote(sys.executable)} ' if python_env else ''
         return assignment + ' '.join(shlex.quote(arg) for arg in argv)
-    if not _windows_needs_encoding(argv, python_env=python_env,
-                                   opaque_indexes=opaque_indexes):
-        assignment = f'set "PROJECT_MEMORY_PYTHON={sys.executable}" && ' if python_env else ''
-        return assignment + ' '.join(_shell_quote(arg) for arg in argv)
+    encoded_required = _windows_needs_encoding(argv, python_env=python_env,
+                                               opaque_indexes=opaque_indexes)
+    if not encoded_required and not python_env and _shell_quote(argv[0]) == argv[0]:
+        return ' '.join(_shell_quote(arg) for arg in argv)
+    prefix = 'powershell.exe -NoLogo -NoProfile -NonInteractive'
     lines = []
     if python_env:
-        lines.append(f'$env:PROJECT_MEMORY_PYTHON = {_powershell_literal(sys.executable)}')
-    lines.append('& ' + ' '.join(_powershell_literal(arg) for arg in argv))
-    lines.append('exit $LASTEXITCODE')
+        interpreter = _powershell_literal(sys.executable)
+        lines.append(f"[System.Environment]::SetEnvironmentVariable('PROJECT_MEMORY_PYTHON', {interpreter})")
+    args = [value if re.fullmatch(r'[A-Za-z0-9_./:=\\-]+', value) else _powershell_literal(value)
+            for value in argv]
+    lines.append('& ' + ' '.join(args))
+    lines.append('exit (Get-Variable LASTEXITCODE -ValueOnly)')
+    if not encoded_required:
+        script = '; '.join(lines)
+        return f'{prefix} -Command "{script}"'
     encoded = base64.b64encode('\n'.join(lines).encode('utf-16le')).decode('ascii')
-    return ('powershell.exe -NoLogo -NoProfile -NonInteractive '
-            f'-EncodedCommand {encoded}')
+    return f'{prefix} -EncodedCommand {encoded}'
 
 
 def _isolated_cli(root: Path, *args: str) -> str:
@@ -88,9 +97,30 @@ def _distribution_cli(root: Path, *args: str) -> str:
 def _cli_command(repo: Path, *args: str) -> str:
     if shutil.which('project-memory'):
         return _command(['project-memory', *args])
-    vendored = repo / '.project-memory/tooling/project_memory/__init__.py'
-    root = vendored.parent.parent if vendored.is_file() else Path(__file__).resolve().parent.parent
-    return _distribution_cli(root, *args)
+    vendored = repo / '.project-memory/tooling'
+    try:
+        # A published release and a development checkout can share the same version.
+        # Check the entry files before suggesting the target repository's copy.
+        for name in CLI_ENTRY_FILES:
+            relative = Path('project_memory') / name
+            copy = ensure_inside_repo(repo, vendored / relative, '仓库内工具副本')
+            if copy.read_text(encoding='utf-8') != (TOOL_ROOT / relative).read_text(encoding='utf-8'):
+                return _distribution_cli(TOOL_ROOT, *args)
+    except (OSError, UnicodeError, PMError):
+        return _distribution_cli(TOOL_ROOT, *args)
+    return _isolated_cli(vendored, *args)
+
+
+def _init_command(repo: Path) -> str:
+    args = ['init', '--repo', str(repo.resolve()), '--install', 'both']
+    roots = [name for name in ('docs', 'doc') if (repo / name).is_dir()]
+    if len(roots) > 1:
+        return '仓库同时有 docs/ 和 doc/。先确认规范文档根，再以 overlay 模式显式传入 --docs-root 和 --entry-doc。'
+    if roots:
+        root = roots[0]
+        args.extend(('--profile', 'overlay', '--docs-root', root,
+                     '--entry-doc', f'{root}/CURRENT_STATE.md'))
+    return _cli_command(repo, *args)
 
 
 def _sync_command(repo: Path, *, write: bool) -> str:
@@ -102,7 +132,7 @@ def _sync_command(repo: Path, *, write: bool) -> str:
             and _running_from_vendored(repo):
         return ('请切换到新的分发目录或已安装的新 CLI 后运行 '
                 + _command(['project-memory', *args]))
-    return _distribution_cli(Path(__file__).resolve().parent.parent, *args)
+    return _distribution_cli(TOOL_ROOT, *args)
 
 
 def _entry_action(entry: dict) -> str:
@@ -111,11 +141,13 @@ def _entry_action(entry: dict) -> str:
     if not entry['exists']:
         return (f'创建入口文档 {entry["path"]}；完成实际核查后再补 status: current '
                 '与 last_verified_at')
+    if entry['status'] != 'current':
+        return f'核对 {entry["path"]} 中的基线和证据。通过审查后设为 current 并填写 last_verified_at。'
     return f'复核 {entry["path"]}；只有重新核对结论后才更新 last_verified_at'
 
 
 def _running_from_vendored(repo: Path) -> bool:
-    return Path(__file__).resolve().parent.parent == (repo / '.project-memory/tooling').resolve()
+    return TOOL_ROOT == (repo / '.project-memory/tooling').resolve()
 
 
 def _date_or_none(value):
@@ -156,13 +188,12 @@ def _entry_state(repo: Path, config: dict) -> dict:
     state['status'] = metadata.get('status')
     state['last_verified_at'] = metadata.get('last_verified_at')
     verified = _date_or_none(state['last_verified_at'])
-    if verified is None:
-        state['problem'] = '入口文档缺少合法的 last_verified_at'
-        return state
-    age_days = (dt.datetime.now(dt.timezone.utc).date() - verified).days
+    age_days = (dt.datetime.now(dt.timezone.utc).date() - verified).days if verified is not None else None
     state['age_days'] = age_days
     if state['status'] != 'current':
         state['problem'] = f'入口文档状态是 {state["status"]!r}，不是 current'
+    elif age_days is None:
+        state['problem'] = '入口文档缺少合法的 last_verified_at'
     elif age_days < 0:
         state['problem'] = '入口文档核查日期晚于当前日期'
     elif age_days > max_age:
@@ -202,22 +233,35 @@ def _goal_rows(repo: Path, runs: list[dict]) -> list[dict]:
         rows.append({
             'id': goal_id, 'title': goal.get('title'), 'status': status,
             'owner': goal.get('owner'), 'has_active_run': goal_id in active_goal_ids,
-            'waiting_for_execution': status in {'approved', 'active'}
-                                     and goal_id not in active_goal_ids,
+            'waiting_for_execution': status == 'active' and goal_id not in active_goal_ids,
         })
     rank = {'blocked': 0, 'active': 1, 'evaluating': 2, 'approved': 3, 'proposed': 4}
     return sorted(rows, key=lambda g: (rank.get(g['status'], 9), str(g['id'])))
 
 
+def _pending_verification_reviews(repo: Path) -> list[dict]:
+    head = git_sha_optional(repo)
+    if not head:
+        return []
+    fields = ('verification_id', 'goal_id', 'task', 'target_run', 'target_head_sha')
+    return [
+        {key: record[key] for key in fields}
+        for record in reversed(iter_verifications(repo))
+        if (record.get('status') == 'MANUAL_REVIEW_REQUIRED'
+            and record.get('target_head_sha') == head
+            and all(record.get(key) is not None for key in fields)
+            and _verification_current(repo, record)
+            and not _record_verified(repo, record))
+    ]
+
+
 def _next_actions(repo: Path, entry: dict, audit_report: dict, goals: list[dict],
-                  defects: list[dict], timing: dict, config_exists: bool,
+                  defects: list[dict], reviews: list[dict], timing: dict, config_exists: bool,
                   limit: int) -> list[str]:
     actions = []
     target = str(repo.resolve())
     if not config_exists:
-        actions.append(_cli_command(repo, 'init', '--repo', target, '--install', 'both'))
-    if not entry['configured']:
-        actions.append(_entry_action(entry))
+        actions.append(_init_command(repo))
     elif not entry['fresh']:
         actions.append(_entry_action(entry))
     if audit_report['counts']['high']:
@@ -227,6 +271,11 @@ def _next_actions(repo: Path, entry: dict, audit_report: dict, goals: list[dict]
         actions.append(_cli_command(repo, 'defect', 'list', '--repo', target))
     if timing['counts']['invalid']:
         actions.append(_cli_command(repo, 'timing', 'report', '--repo', target))
+    if reviews:
+        review = reviews[0]
+        actions.append(_cli_command(repo, 'verification', 'review', '--repo', target,
+                                    '--task', str(review['task']),
+                                    '--id', str(review['verification_id'])))
     proposed = [g for g in goals if g['status'] == 'proposed']
     for goal in proposed[:max(0, limit - len(actions))]:
         actions.append(
@@ -239,7 +288,7 @@ def _next_actions(repo: Path, entry: dict, audit_report: dict, goals: list[dict]
         actions.append(_cli_command(repo, 'goal', 'show', '--repo', target, '--id', str(goal['id'])))
     waiting = [g for g in goals if g['waiting_for_execution']]
     if waiting and len(actions) < limit:
-        actions.append('为已批准且没有活跃执行的目标明确任务，再启动或恢复执行')
+        actions.append('为活跃且没有执行者的目标明确任务，再启动或恢复执行')
     if not timing['counts']['timed'] and len(actions) < limit:
         actions.append(
             '尚无计时收据：把 PROJECT_TEST_COMMAND 替换为项目测试命令，完成一次验证并生成收据：'
@@ -288,8 +337,9 @@ def status_report(repo: Path, config: dict | None = None, limit: int = 5) -> dic
     other_defects = [d for d in defects if d.get('severity') != 'high']
     shown_defects = severe_defects + other_defects[:max(0, limit - len(severe_defects))]
     blocked_goals = [g for g in goals if g['status'] == 'blocked']
+    reviews = _pending_verification_reviews(repo)
     needs_attention = (not entry['fresh'] or audit_report['counts']['high'] > 0
-                       or severe_defects or blocked_goals
+                       or severe_defects or blocked_goals or reviews
                        or timing['counts']['invalid'] > 0)
     report = {
         'schema_version': STATUS_SCHEMA,
@@ -304,6 +354,7 @@ def status_report(repo: Path, config: dict | None = None, limit: int = 5) -> dic
             'blocked_goals': len(blocked_goals),
             'active_runs': len(active_runs),
             'open_or_fixed_defects': len(defects),
+            'pending_verification_reviews': len(reviews),
             'audit_high': audit_report['counts']['high'],
             'audit_medium': audit_report['counts']['medium'],
             'audit_low': audit_report['counts']['low'],
@@ -312,6 +363,7 @@ def status_report(repo: Path, config: dict | None = None, limit: int = 5) -> dic
         'goals': goals[:limit],
         'blocked_goals': blocked_goals[:limit],
         'active_runs': run_rows[-limit:],
+        'verification_reviews': reviews[:limit],
         'defects': [{
             'defect_id': d.get('defect_id'), 'task': d.get('task'),
             'severity': d.get('severity'), 'status': d.get('status'),
@@ -329,7 +381,7 @@ def status_report(repo: Path, config: dict | None = None, limit: int = 5) -> dic
             'by_change_time_source': timing['by_change_time_source'],
             'latest': timing['records'][0] if timing['records'] else None,
         },
-        'next_actions': _next_actions(repo, entry, audit_report, goals, defects, timing,
+        'next_actions': _next_actions(repo, entry, audit_report, goals, defects, reviews, timing,
                                      config_exists, limit),
         'evidence': [
             {'path': '.project-memory/config.json', 'role': 'canonical 配置'},
@@ -338,6 +390,7 @@ def status_report(repo: Path, config: dict | None = None, limit: int = 5) -> dic
             {'path': '.project-memory/goals/', 'role': '目标记录'},
             {'path': '.project-memory/runs/', 'role': '执行记录'},
             {'path': '.project-memory/defects/', 'role': '缺陷记录'},
+            {'path': '.project-memory/verifications/', 'role': '验证记录'},
             {'path': '.project-memory/receipts/', 'role': '执行收据与耗时'},
         ],
         'caveat': '这是只读汇总，不创建第二份事实，不证明测试语义、审批权威或目标达成；'
@@ -372,7 +425,8 @@ def status_markdown(report: dict) -> str:
         f'新鲜度 {"正常" if entry["fresh"] else "需处理"}'
         + (f'（{entry["age_days"]} 天未核查）' if entry['age_days'] is not None else ''),
         f'- 目标：活跃 {summary["active_goals"]} / 待批准 {summary["proposed_goals"]} / '
-        f'已批准待执行 {summary["approved_goals"]}；'
+        f'已批准 {summary["approved_goals"]}；'
+        f'待安排执行 {report["metrics"]["goals_waiting_for_execution"]}；'
         f'阻塞 {summary["blocked_goals"]}；执行：活跃 {summary["active_runs"]}；'
         f'缺陷：{summary["open_or_fixed_defects"]}；'
         f'审计：high {summary["audit_high"]} / medium {summary["audit_medium"]} / low {summary["audit_low"]}',
@@ -386,7 +440,7 @@ def status_markdown(report: dict) -> str:
     elif summary['active_goals'] or summary['approved_goals'] or summary['proposed_goals']:
         lines.append(
             f'- 有 {summary["active_goals"]} 个活跃目标、{summary["proposed_goals"]} 个待批准目标、'
-            f'{summary["approved_goals"]} 个待执行目标，'
+            f'{summary["approved_goals"]} 个已批准目标，'
             '但当前 --limit 列表被阻塞目标占满；调大 --limit 查看详情。')
     else:
         lines.append('- 没有 proposed/approved/active/evaluating 目标。')
@@ -401,6 +455,12 @@ def status_markdown(report: dict) -> str:
     risks.extend(f'{f["severity"]} {f["code"]}：{f["message"]}' for f in report['audit']['findings']
                  if f['severity'] == 'high')
     lines.extend([f'- {_cell(item)}' for item in risks[:5]] or ['- 未命中高等级阻塞信号。'])
+    if reviews := report.get('verification_reviews'):
+        lines.extend(['', f'## 待复核验证（{summary["pending_verification_reviews"]} 项）'])
+        lines.extend(f'- `{_cell(review["verification_id"])}`　'
+                     f'目标 {_cell(review["goal_id"])}，任务 {_cell(review["task"])}，'
+                     f'执行 {_cell(review["target_run"])}'
+                     for review in reviews)
     lines.extend(['', '## 下一步'])
     lines.extend(f'{index}. {_cell(action)}' for index, action in enumerate(report['next_actions'], 1))
     duration = timing['command_duration_seconds']
@@ -421,6 +481,37 @@ def status_markdown(report: dict) -> str:
         '', report['caveat'], '',
     ])
     return '\n'.join(lines)
+
+
+def _tooling_problem(repo: Path) -> str | None:
+    if _running_from_vendored(repo):
+        return '当前 CLI 来自仓库内工具副本，需要从独立分发比对'
+    try:
+        comparison = sync_tooling(repo, write=False)
+    except (OSError, UnicodeError, PMError) as exc:
+        return f'无法比对仓库内工具副本（{exc}）'
+    missing = comparison['added']
+    changed = comparison['changed']
+    if not missing and not changed:
+        return None
+    details = []
+    if missing:
+        details.append(f'缺少 {len(missing)} 个文件（如 {Path(missing[0]).name}）')
+    if changed:
+        details.append(f'有 {len(changed)} 个文件与当前 CLI 不同（如 {Path(changed[0]).name}）')
+    return '仓库内工具副本' + '，'.join(details)
+
+
+def _doc_roots_problem(repo: Path, roots: list[str]) -> str | None:
+    problems = []
+    for root in roots:
+        try:
+            path = ensure_inside_repo(repo, repo / root, '规范文档目录')
+            if not path.is_dir():
+                problems.append(f'{root} 不是现有目录')
+        except PMError as exc:
+            problems.append(str(exc))
+    return '、'.join(problems) if problems else None
 
 
 def doctor_report(repo: Path) -> dict:
@@ -454,7 +545,7 @@ def doctor_report(repo: Path) -> dict:
     config_exists = config_path.is_file()
     add('config', 'pass' if config_exists else 'fail',
         '.project-memory/config.json 存在' if config_exists else '缺少 .project-memory/config.json',
-        None if config_exists else _cli_command(repo, 'init', '--repo', target, '--install', 'both'))
+        None if config_exists else _init_command(repo))
     cfg = None
     if config_exists:
         try:
@@ -463,27 +554,16 @@ def doctor_report(repo: Path) -> dict:
         except PMError as exc:
             add('config_valid', 'fail', str(exc),
                 '修复 .project-memory/config.json 的 JSON 语法、字段类型或路径边界后重试')
-    tooling = repo / '.project-memory/tooling/project_memory/__init__.py'
-    sync_detail = (f'先预览：{_sync_command(repo, write=False)}；审查差异后执行下一步写入命令。'
-                   '若当前 CLI 来自仓库内 vendored 副本，请改从新的分发目录或已安装的新 CLI 执行。')
-    if tooling.is_file():
-        try:
-            text = ensure_inside_repo(repo, tooling, '仓库内工具副本').read_text(encoding='utf-8')
-        except (OSError, UnicodeError, PMError) as exc:
-            add('tooling_version', 'warn', f'仓库内工具副本无法读取：{exc}；{sync_detail}',
-                _sync_command(repo, write=True))
-        else:
-            match = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", text)
-            vendored = match.group(1) if match else None
-            if vendored == __version__ and not _running_from_vendored(repo):
-                add('tooling_version', 'pass', f'仓库内工具版本 {vendored} 与 CLI 一致')
-            else:
-                detail = (f'仓库内工具版本 {vendored or "未知"}，CLI 为 {__version__}'
-                          if vendored != __version__ else '当前 CLI 来自仓库内 vendored 副本，不能自我同步')
-                add('tooling_version', 'warn', f'{detail}；{sync_detail}',
-                    _sync_command(repo, write=True))
+    needs_tooling_init = not config_exists and not (repo / '.project-memory/tooling').exists()
+    tooling_problem = None if needs_tooling_init else _tooling_problem(repo)
+    if needs_tooling_init:
+        add('tooling_version', 'warn', '运行接入命令时会安装仓库内工具副本')
+    elif tooling_problem is None:
+        add('tooling_version', 'pass', f'仓库内工具副本与当前 CLI（{__version__}）的分发文件一致')
     else:
-        add('tooling_version', 'warn', f'仓库内没有 vendored CLI 副本；{sync_detail}',
+        preview = _sync_command(repo, write=False)
+        add('tooling_version', 'warn', f'{tooling_problem}。用 `{preview}` 预览。审查差异后执行下一步写入命令。'
+            '若当前 CLI 来自仓库内 vendored 副本，请改从新的分发目录或已安装的新 CLI 执行。',
             _sync_command(repo, write=True))
     pytest_available = importlib.util.find_spec('pytest') is not None
     add('pytest', 'pass' if pytest_available else 'warn',
@@ -491,6 +571,12 @@ def doctor_report(repo: Path) -> dict:
         None if pytest_available else _command(
             [sys.executable, '-m', 'pip', 'install', 'pytest==9.1.1']))
     if cfg is not None:
+        roots_problem = _doc_roots_problem(repo, cfg['doc_roots'])
+        if roots_problem:
+            add('doc_roots', 'fail', roots_problem,
+                '检查 .project-memory/config.json 的 doc_roots，指向实际的仓库内文档目录')
+        else:
+            add('doc_roots', 'pass', '规范文档目录为 ' + '、'.join(cfg['doc_roots']))
         entry = _entry_state(repo, cfg)
         add('entry_doc', 'pass' if entry['fresh'] else 'fail',
             entry['problem'] or f'{entry["path"]} 是 current，{entry["age_days"]} 天前核查',

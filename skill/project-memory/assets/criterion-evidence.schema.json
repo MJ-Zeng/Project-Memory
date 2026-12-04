@@ -38,6 +38,7 @@
           },
           "evidence_command": {"type": "string"},
           "evidence_log": {"type": "string"},
+          "evidence_receipt": {"type": "string", "minLength": 1},
           "evidence_exit_code": {"type": "integer"},
           "evidence_ci_url": {"type": "string"},
           "evidence_ci_status": {"type": "string"},

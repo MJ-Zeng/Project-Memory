@@ -48,6 +48,12 @@
         "null"
       ]
     },
+    "scope": {
+      "enum": [
+        "local",
+        "pull-request"
+      ]
+    },
     "gates": {
       "type": "array",
       "items": {
@@ -95,7 +101,8 @@
     "recommendation": {
       "enum": [
         "do_not_close",
-        "ready_for_human_verification"
+        "ready_for_human_verification",
+        "ready_for_local_review"
       ]
     },
     "close_issue_automatically": {

@@ -9,12 +9,14 @@ from .bootstrap import init, sync_tooling
 from .knowledge import create_adr, create_document, audit, load_config, load_reference_manifest
 from .graph import build_graph, lexical_search, semantic_search
 from .workflows import context, handoff, finish
+from .completion import completion_markdown, finish_verified
 from .execution import run_command
 from .timing import timing_markdown, timing_report
 from .agent_contract import compact_payload
 from .experience import doctor_markdown, doctor_report, status_markdown, status_report
 from .mcp_server import serve as serve_mcp
 from .coordination import (create_goal, goal_list, goal_show, evaluate_goal, add_goal_evidence,
+                           add_confirmed_goal_evidence,
                            transition_goal, start_run, checkpoint_run, resume_run, finish_run,
                            run_show, iter_runs, verify_run, defect_list, defect_show,
                            update_defect, reconcile, audit_verify, audit_head, audit_migrate,
@@ -22,6 +24,14 @@ from .coordination import (create_goal, goal_list, goal_show, evaluate_goal, add
                            write_approval_request, attach_approval, verify_approval,
                            verify_approval_records, approval_list)
 from .evidence import evidence_request, evidence_attach, evidence_verify
+from .execution_attestation import execution_attestation_attach, execution_attestation_request
+from .receipt_bundle import receipt_export, receipt_import
+from .verification_bundle import verification_export, verification_import
+from .verification_preflight import (SIGNING_ROLES, verification_preflight,
+                                     verification_preflight_markdown, verification_probe_request)
+from .verification_result import verification_export_result, verification_import_result
+from .verification_review import review_markdown, verification_review
+from .verification_signing import verification_signing_attach, verification_signing_request
 from .gh import GitHubReader
 
 
@@ -97,10 +107,11 @@ def parser():
 
     s = base('init', '初始化，不覆盖已有文件')
     s.add_argument('--install', choices=['agents', 'claude', 'both', 'none'], default='agents', help='安装 Skill 的位置：agents、claude、both 或 none')
-    s.add_argument('--docs-root', default='docs', help='规范文档根目录；已有 doc/ 时必须显式传入 --docs-root')
+    s.add_argument('--docs-root', help='首次接入的规范文档根目录（默认 docs）；已有 doc/ 时必须显式传入 --docs-root')
     s.add_argument('--mirror-root', action='append', help='写入配置的只读镜像根目录')
     s.add_argument('--legacy-root', action='append', help='写入配置的历史材料根目录')
-    s.add_argument('--profile', choices=['full', 'overlay'], default='full', help='overlay 不生成 GitHub 文件，也不生成 INDEX、CURRENT_STATE 和架构模板')
+    s.add_argument('--profile', choices=['full', 'overlay'], help='首次接入方式（默认 full）；overlay 仅增加项目记忆文件及 ADR 目录说明')
+    s.add_argument('--entry-doc', help='overlay 首次接入的仓库内 Markdown 入口；文件缺失时生成待核查草稿')
     s = base('sync-tooling', '刷新仓库内 vendored 工具；默认只预览')
     s.add_argument('--write', action='store_true', help='实际写入；不删除 extra 文件，也不覆盖已安装的 Skill 副本')
     s = base('status', '一屏汇总当前状态、阻塞、下一步与验证耗时')
@@ -130,12 +141,16 @@ def parser():
     s.add_argument('--evidence', action='append', default=[])
     s.add_argument('--store', type=Path, help='覆盖交接记录目录；用于保持被审计仓库只读')
     s = base('finish', '生成只读的完成门禁')
+    s.add_argument('--task', help='直接使用稳定的任务 ID')
     s.add_argument('--issue', type=int)
     s.add_argument('--issue-file', type=Path)
     s.add_argument('--task-file', type=Path)
     s.add_argument('--slug')
     s.add_argument('--pr', type=int)
     s.add_argument('--pr-file', type=Path)
+    s.add_argument('--verification', help='绑定当前提交的签名验证 ID')
+    s.add_argument('--scope', choices=['pull-request', 'local'], default='pull-request')
+    s.add_argument('--approval-record', type=Path, help='对当前验证提交签署的审批记录')
     s.add_argument('--test-evidence', help='自由文本证据指针；单独出现不会让门禁通过')
     s.add_argument('--test-command')
     s.add_argument('--test-exit', type=int)
@@ -147,6 +162,8 @@ def parser():
     s.add_argument('--reviewed-by', help='人工审查声明；单独出现不会让门禁通过')
     s.add_argument('--review-url')
     s.add_argument('--review-state')
+    s.add_argument('--format', choices=['json', 'markdown'], default='json')
+    s.add_argument('--require-ready', action='store_true', help='有待处理项时退出码为 2')
     s.add_argument('--output', type=Path)
     _add_roots(s)
     s = base('decision', '生成 Proposed 状态的 ADR，不会批准')
@@ -223,7 +240,9 @@ def parser():
     c.add_argument('--id', required=True)
     c = _leaf(g, 'evidence', '为成功标准添加可核验证据')
     c.add_argument('--id', required=True)
-    c.add_argument('--criterion', required=True)
+    scope = c.add_mutually_exclusive_group(required=True)
+    scope.add_argument('--criterion', help='单个成功标准 ID')
+    scope.add_argument('--all-confirmed', action='store_true', help='登记验证签名已确认的全部必达标准')
     c.add_argument('--kind', required=True,
                    choices=['verification', 'commit', 'test', 'manual', 'approval'])
     c.add_argument('--ref', required=True)
@@ -269,6 +288,24 @@ def parser():
     c.add_argument('--commit')
     c.add_argument('--goal')
     c.add_argument('--json', action='store_true')
+
+    s = base('receipt', '跨检出目录移交执行收据和证据')
+    g = s.add_subparsers(dest='receipt_command', required=True)
+    c = _leaf(g, 'export', '将收据和证据导出到新目录')
+    c.add_argument('--receipt', required=True, help='完整的执行收据 ID')
+    c.add_argument('--output', type=Path, required=True)
+    c = _leaf(g, 'import', '校验并导入收据包目录')
+    c.add_argument('--bundle', type=Path, required=True)
+
+    s = base('execution-attestation', '提交隔离执行的外部签名记录')
+    g = s.add_subparsers(dest='attestation_command', required=True)
+    c = _leaf(g, 'request', '导出既有隔离收据的规范签名载荷')
+    c.add_argument('--receipt', required=True, help='完整的执行收据 ID')
+    c.add_argument('--output', required=True, type=Path)
+    c = _leaf(g, 'attach', '导入授权方返回的分离签名')
+    c.add_argument('--request', required=True, type=Path)
+    c.add_argument('--signature', required=True, type=Path)
+    c.add_argument('--anchor', required=True, type=Path, help='用于本次验签的公钥文档')
 
     s = base('evidence', '签名证据清单：请求、外部签名、附加与验签')
     g = s.add_subparsers(dest='evidence_command', required=True)
@@ -366,11 +403,53 @@ def parser():
     s.add_argument('--verification-id')
     s.add_argument('--resolves-defect', action='append', default=[])
     s.add_argument('--expected-sha')
-    s.add_argument('--criterion-evidence', type=Path,
-                   help='JSON：每个必达标准到证据的映射（criterion evidence mapping）')
+    coverage = s.add_mutually_exclusive_group()
+    coverage.add_argument('--criterion-evidence', type=Path,
+                          help='JSON：每个必达标准到证据的映射（criterion evidence mapping）')
+    coverage.add_argument('--covers', action='append', nargs=2, metavar=('ID', '说明'),
+                          help='用同一份通过的本地收据为该标准记录覆盖说明（可重复，待复核）')
     s.add_argument('--test-receipt',
-                   help='test-run 生成的执行收据；locally_observed 必须提供')
+                   help='test-run 生成的执行收据 ID 或路径；locally_observed 必须提供')
     s.add_argument('--dry-run', action='store_true')
+
+    s = base('verification', '查看、签署和导入验证复核材料')
+    v = s.add_subparsers(dest='verification_command', required=True)
+    c = _leaf(v, 'preflight', '试点前检查隔离执行器或所选角色的签名往返')
+    c.add_argument('--role', choices=('executor', *SIGNING_ROLES), default='reviewer')
+    c.add_argument('--trusted-backend', choices=['auto', 'wsl', 'linux'], help='执行者使用的可信执行后端')
+    c.add_argument('--wsl-distro', help='执行者使用的 WSL2 发行版')
+    c.add_argument('--probe', type=Path, help='签名探测请求的原始文件')
+    c.add_argument('--signature', type=Path, help='探测的外部分离签名')
+    c.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    c = _leaf(v, 'probe-request', '生成一份供授权签名方验证连通性的请求')
+    c.add_argument('--role', choices=SIGNING_ROLES, default='reviewer')
+    c.add_argument('--output', type=Path, required=True, help='新的探测请求文件')
+    c = _leaf(v, 'review', '只读展示验证记录、成功标准与执行来源')
+    c.add_argument('--task', required=True)
+    c.add_argument('--id', required=True, help='验证记录 ID')
+    c.add_argument('--format', choices=['markdown', 'json'], default='markdown')
+    c = _leaf(v, 'export', '移交待复核草稿、执行记录和收据证据')
+    c.add_argument('--task', required=True)
+    c.add_argument('--id', required=True, help='验证记录 ID')
+    c.add_argument('--output', type=Path, required=True, help='新的验证包目录')
+    c = _leaf(v, 'import', '在同一仓库的检出中导入待复核草稿')
+    c.add_argument('--bundle', type=Path, required=True, help='完整的验证包目录')
+    c = _leaf(v, 'request', '为已逐项确认的成功标准导出待签文件')
+    c.add_argument('--task', required=True)
+    c.add_argument('--id', required=True, help='验证记录 ID')
+    c.add_argument('--confirm', action='append', required=True, help='已核对覆盖的标准 ID，可重复')
+    c.add_argument('--output', type=Path, required=True)
+    c = _leaf(v, 'attach', '用受保护信任锚验证并导入覆盖复核签名')
+    c.add_argument('--task', required=True)
+    c.add_argument('--id', required=True, help='验证记录 ID')
+    c.add_argument('--request', type=Path, required=True)
+    c.add_argument('--signature', type=Path, required=True)
+    c = _leaf(v, 'export-result', '打包已签名的复核结果和执行来源')
+    c.add_argument('--task', required=True)
+    c.add_argument('--id', required=True, help='验证记录 ID')
+    c.add_argument('--output', type=Path, required=True, help='回传 JSON 文件')
+    c = _leaf(v, 'import-result', '将已签结果导入持有原草稿和收据的工作区')
+    c.add_argument('--bundle', type=Path, required=True, help='回传 JSON 文件')
 
     s = base('test-run', '在不可变提交快照中执行命令并生成执行收据')
     s.add_argument('--command', dest='exec_command', required=True,
@@ -379,7 +458,9 @@ def parser():
     s.add_argument('--agent', default='unknown-agent', help='执行者标识')
     s.add_argument('--timeout', type=int, default=900, help='超时秒数')
     s.add_argument('--trusted', action='store_true',
-                   help='在 WSL2 user/mount/PID/network namespace 中执行；预检失败即停止，不回退')
+                   help='在 WSL2 或 Linux 本机 namespace 中隔离执行，预检失败即停止')
+    s.add_argument('--trusted-backend', choices=['auto', 'wsl', 'linux'], default='auto',
+                   help='指定隔离执行后端，默认按宿主选择')
     s.add_argument('--allow-local-untrusted', action='store_true',
                    help='显式允许在宿主上以普通子进程执行（无 OS 隔离）；收据标记 local_untrusted')
     s.add_argument('--wsl-distro', help='指定 WSL2 发行版；默认使用系统默认发行版')
@@ -471,6 +552,37 @@ def load_pr(args):
     return None
 
 
+def completion_report(repo, args):
+    if args.task is not None and any(value is not None for value in (args.task_file, args.issue_file, args.issue)):
+        raise PMError('--task 与任务或 Issue 来源只能选一个')
+    if args.scope == 'local' and any(value is not None for value in (args.pr, args.pr_file, args.approval_record)):
+        raise PMError('PR 和提交审批参数用于 --scope pull-request')
+    task = {'id': args.task} if args.task is not None else load_task(args)
+    config = _config(args, repo)
+    if args.verification is None:
+        if args.scope == 'local' or args.approval_record is not None:
+            raise PMError('本地收尾或提交审批需要 --verification')
+        return finish(repo, task, load_pr(args), args.test_evidence, args.docs_impact,
+                      args.docs_justification, args.reviewed_by, config,
+                      test_command=args.test_command, test_exit=args.test_exit, test_log=args.test_log,
+                      ci_url=args.ci_url, ci_status=args.ci_status,
+                      review_url=args.review_url, review_state=args.review_state)
+    if any(value is not None for value in (
+            args.test_evidence, args.test_command, args.test_exit, args.test_log,
+            args.ci_url, args.ci_status, args.reviewed_by, args.review_url, args.review_state)):
+        raise PMError('签名验证模式从验证记录和实时 PR 读取证据，请移除旧版声明参数')
+    pr = load_pr(args)
+    ci = None
+    if args.pr and args.pr_file is None:
+        try:
+            ci = GitHubReader(args.slug).pull_request_ci_status(args.pr)
+        except PMError:
+            pass  # The report retains an explicit, blocking CI gate.
+    return finish_verified(repo, task, args.verification, scope=args.scope, pr=pr, ci=ci,
+                           approval_record=repo_path(repo, args.approval_record),
+                           docs_impact=args.docs_impact, docs_justification=args.docs_justification, config=config)
+
+
 _RESPONSE_PROFILE = 'full'
 
 
@@ -488,7 +600,8 @@ def run(args):
     _RESPONSE_PROFILE = getattr(args, 'response_profile', 'full')
     repo = require_repo(args.repo)
     if args.command == 'init':
-        emit(init(repo, args.install, args.docs_root, args.profile, args.mirror_root, args.legacy_root))
+        emit(init(repo, args.install, args.docs_root, args.profile, args.mirror_root, args.legacy_root,
+                  entry_doc=args.entry_doc))
     elif args.command == 'sync-tooling':
         emit(sync_tooling(repo, args.write))
     elif args.command == 'status':
@@ -519,11 +632,15 @@ def run(args):
     elif args.command == 'handoff':
         emit(handoff(repo, args.task, args.agent, args.run_id, args.completed, args.remaining, args.blocker, args.evidence, args.base_sha, args.store))
     elif args.command == 'finish':
-        emit(finish(repo, load_task(args), load_pr(args), args.test_evidence, args.docs_impact,
-                    args.docs_justification, args.reviewed_by, _config(args, repo),
-                    test_command=args.test_command, test_exit=args.test_exit, test_log=args.test_log,
-                    ci_url=args.ci_url, ci_status=args.ci_status,
-                    review_url=args.review_url, review_state=args.review_state), args.output)
+        report = completion_report(repo, args)
+        if args.format == 'markdown':
+            rendered = completion_markdown(report)
+            if args.output:
+                atomic_replace(args.output, rendered)
+            print(rendered, end='')
+        else:
+            emit(report, args.output)
+        return 2 if args.require_ready and report['blockers'] else 0
     elif args.command == 'decision':
         emit({'schema_version': '1.1', 'kind': 'adr_proposal', 'path': create_adr(repo, args.title, args.topic, args.issue, args.options, args.rationale, args.owner, args.supersedes), 'status': 'proposed', 'requires_human_approval': True})
     elif args.command == 'new-doc':
@@ -606,8 +723,13 @@ def run(args):
                 return 0
             return 0 if result['satisfied'] else 2
         elif args.goal_command == 'evidence':
-            emit(add_goal_evidence(repo, args.id, args.criterion, args.kind, args.ref,
-                                   args.note, args.approved_by, args.exit_code))
+            if args.all_confirmed:
+                if args.kind != 'verification' or args.approved_by is not None or args.exit_code is not None:
+                    raise PMError('--all-confirmed 仅用于 --kind verification，可附加 --note')
+                emit(add_confirmed_goal_evidence(repo, args.id, args.ref, args.note))
+            else:
+                emit(add_goal_evidence(repo, args.id, args.criterion, args.kind, args.ref,
+                                       args.note, args.approved_by, args.exit_code))
         elif args.goal_command == 'transition':
             emit(transition_goal(repo, args.id, args.to, args.approved_by, args.reason, args.dry_run))
     elif args.command == 'approval':
@@ -635,6 +757,17 @@ def run(args):
             return 0 if result['verified'] else 2
         elif args.approval_command == 'list':
             emit(approval_list(repo, args.commit, args.goal))
+    elif args.command == 'receipt':
+        if args.receipt_command == 'export':
+            emit(receipt_export(repo, args.receipt, repo_path(repo, args.output)))
+        else:
+            emit(receipt_import(repo, repo_path(repo, args.bundle)))
+    elif args.command == 'execution-attestation':
+        if args.attestation_command == 'request':
+            emit(execution_attestation_request(repo, args.receipt, repo_path(repo, args.output)))
+        elif args.attestation_command == 'attach':
+            emit(execution_attestation_attach(repo, repo_path(repo, args.request),
+                                              repo_path(repo, args.signature), repo_path(repo, args.anchor)))
     elif args.command == 'evidence':
         if args.evidence_command == 'request':
             emit(evidence_request(repo, args.commit, args.path, args.statement,
@@ -693,9 +826,39 @@ def run(args):
                             args.review_state, findings, args.verification_id,
                             args.resolves_defect, args.expected_sha, mapping,
                             test_receipt=args.test_receipt, dry_run=args.dry_run,
-                            pr_number=args.pr_number)
+                            pr_number=args.pr_number, coverage_claims=args.covers)
         emit(result)
         return 0 if result.get('verified') else 2
+    elif args.command == 'verification':
+        if args.verification_command == 'preflight':
+            report = verification_preflight(repo, args.role, backend=args.trusted_backend, wsl_distro=args.wsl_distro,
+                                            probe=repo_path(repo, args.probe), signature=repo_path(repo, args.signature))
+            if args.format == 'markdown':
+                print(verification_preflight_markdown(report), end='')
+            else:
+                emit(report)
+            return 0 if report['status'] == 'ready' else 2
+        elif args.verification_command == 'probe-request':
+            emit(verification_probe_request(repo, repo_path(repo, args.output), role=args.role))
+        elif args.verification_command == 'export':
+            emit(verification_export(repo, args.task, args.id, repo_path(repo, args.output)))
+        elif args.verification_command == 'import':
+            emit(verification_import(repo, repo_path(repo, args.bundle)))
+        elif args.verification_command == 'request':
+            emit(verification_signing_request(repo, args.task, args.id, args.confirm, repo_path(repo, args.output)))
+        elif args.verification_command == 'attach':
+            emit(verification_signing_attach(repo, args.task, args.id, repo_path(repo, args.request),
+                                             repo_path(repo, args.signature)))
+        elif args.verification_command == 'export-result':
+            emit(verification_export_result(repo, args.task, args.id, repo_path(repo, args.output)))
+        elif args.verification_command == 'import-result':
+            emit(verification_import_result(repo, repo_path(repo, args.bundle)))
+        else:
+            review = verification_review(repo, args.task, args.id)
+            if args.format == 'markdown':
+                print(review_markdown(review), end='')
+            else:
+                emit(review)
     elif args.command == 'test-run':
         if args.trusted and args.allow_local_untrusted:
             print('project-memory: 拒绝执行：test-run 必须且只能选择一种执行模式，'
@@ -703,7 +866,7 @@ def run(args):
             return 3
         if not args.trusted and not args.allow_local_untrusted:
             print('project-memory: 拒绝执行：test-run 默认不执行未隔离代码。'
-                  '请显式选择 --trusted（WSL2 隔离）或 --allow-local-untrusted'
+                  '请显式选择 --trusted（隔离执行）或 --allow-local-untrusted'
                   '（宿主本地执行，无隔离）。', file=sys.stderr)
             return 3
         mode = 'trusted' if args.trusted else 'local'
@@ -714,7 +877,7 @@ def run(args):
             result = run_command(repo, args.exec_command, args.commit, executed_by=args.agent,
                                  timeout=args.timeout, mode=mode,
                                  wsl_distro=args.wsl_distro, subject=args.subject,
-                                 changed_at=args.changed_at)
+                                 changed_at=args.changed_at, trusted_backend=args.trusted_backend)
         except PMError as exc:
             if mode != 'trusted':
                 raise

@@ -81,11 +81,12 @@ project-memory init --repo PATH --install agents
 ```bash
 project-memory init --repo PATH --install none --profile overlay \
   --docs-root doc/new_doc \
+  --entry-doc doc/new_doc/CURRENT_STATE.md \
   --mirror-root pro2-mixed-training/docs/project-docs \
   --legacy-root doc/_legacy_2026-10-23
 ```
 
-overlay 不写 GitHub 模板，也不写 INDEX、CURRENT_STATE 和架构占位，因此不会生成入口文档。明确告诉用户补一篇当前状态文档，并在配置里设置 `entry_doc`。
+overlay 采用现有文档根。首次接入可用 `--entry-doc` 选定规范根内的 Markdown 入口。缺失时生成 `draft`，已有文件保留原样。由实际核对过内容的人设置 `current` 和 `last_verified_at`。省略该选项时，在团队选好入口后配置 `entry_doc`。
 
 检查报告，保留所有已有文件。请所有者审查 CODEOWNERS 示例，配置分支 Ruleset 和必需的人工批准。不要说 `init` 会强制权限。
 
@@ -111,7 +112,7 @@ overlay 不写 GitHub 模板，也不写 INDEX、CURRENT_STATE 和架构占位�
 ## 流程：run resume
 
 1. 运行 `run resume --task TASK [--run-id RUN] [--goal GOAL]`；`--task` 必填，`--goal` 可选地缩小选择范围。看返回的 `status`：`resume_ready`、`needs_handoff`、`needs_human`、`stale_base`、`verified` 或 `no_run`。
-2. `resume_ready` 只表示记录齐全。继续之前逐项核对 `base_is_ancestor`、`head_matches_current`、handoff 中的提交和测试，以及未关闭的缺陷。新 run 没有自己的 handoff 时，恢复包会继承同一任务前一个已结束 executor 的 handoff，并在 `handoff_inherited_from` 和 warnings 中标明；它仍然只是记录，不证明前一个 Agent 的声明为真。
+2. `resume_ready` 表示有可读的进度记录。核对 `base_is_ancestor`、`head_matches_current`、`progress_head_sha`、测试证据和未关闭的缺陷。进度依次取当前 run 的 handoff、当前 run 的最新检查点、同一 Goal 和任务下已结束 executor 的 handoff。上一份交接可在 `inherited_handoff` 查阅，`handoff_inherited_from` 标明来源。借此核对前一位 Agent 的声明。
 3. `stale_base` 时停下来，请人决定如何对齐分支。`needs_human` 常见原因是同一任务有多个活跃 executor，或标记 verified 的提交已不是当前 HEAD。
 4. 默认只选择 executor；没有 handoff 时可以用最近的检查点恢复。1.1 旧 handoff 仍可读，但缺模型、head、测试和下一步，必须降级使用并明确说明。
 5. 恢复包不证明前一个 Agent 的声明为真。
@@ -126,10 +127,10 @@ overlay 不写 GitHub 模板，也不写 INDEX、CURRENT_STATE 和架构占位�
    - `human_approved`：仍是 review URL 加 approved 的调用方声明；CLI 不接受通过 `--evidence-level` 声明该等级，也不抓取或认证 review。
    证据级别是声明，不是通行证；最终可信度取声明级别与实际可观察证据的较小值。
 3. 用 `--expected-sha` 固定被验证提交。当前 HEAD 已经变化时，不能对旧提交给出 pass，必须先对齐并复验。
-4. pass 必须提供 `--criterion-evidence` JSON，为每个必达标准记录：`criterion_id`、`goal_id`、`task_id`、`criterion_description`、`target_repository`、`target_commit_sha`、`evidence_id`、`evidence_source`、`evidence_command`、`evidence_log`、`evidence_exit_code`、`execution_status`、`coverage_claim`、`coverage_review_status`、`independent_verifier`、`verification_result`。映射必须覆盖全部必达标准，绑定同一个 `target_commit_sha`；`confirmed` 与 `human_confirmed` 都只是调用者对 coverage 的声明，本地正式信任仍需分离签名。字段模板见 `assets/criterion-evidence.schema.json`。
-5. 只有日志和 0 退出码、但没有 criterion 映射或 coverage 未确认时，返回 `INSUFFICIENT_EVIDENCE`，不写 pass 记录。只覆盖部分标准时返回 `PARTIAL_COVERAGE`。存在未关闭 high 缺陷时返回 `BLOCKED_BY_DEFECT`。
+4. 本地收据覆盖全部必达标准时，为每项传 `--covers ID '哪条检查覆盖了该标准'`。先用 `--dry-run` 核对绑定，去掉该参数后保存待审记录。多份收据或外部证据使用 `--criterion-evidence` JSON，字段见 `assets/criterion-evidence.schema.json`。所有映射绑定同一 `target_commit_sha`。
+5. 缺映射时返回 `INSUFFICIENT_EVIDENCE`，部分覆盖时返回 `PARTIAL_COVERAGE`，未关闭 high 缺陷返回 `BLOCKED_BY_DEFECT`。本地执行证据完整且语义覆盖待审时返回 `MANUAL_REVIEW_REQUIRED`，退出码为 2。
 6. 用 `--findings-file` 提交发现，每项包含 `severity`、`summary`、`file`、可选的 `line` 和 `repro`。有 high 级发现时不能 pass。
-7. 本地 CLI 没有受保护签名，写出的记录最多是 `MANUAL_REVIEW_REQUIRED`、`verified=false`，不会把目标执行置为 `verified`，也不能满足 Goal。只有仓库外信任锚（`PROJECT_MEMORY_TRUST_ANCHOR`）对记录做分离签名并验证通过，才可能成为 `VERIFIED`；未配置时停在人工复核是预期的 fail-closed 结果。fail 置为 `failed`，并创建缺陷记录。验证记录绑定 `target_head_sha`，事后改代码不会自动让旧验证继续有效。
+7. `verify` 写出的通过记录停在 `MANUAL_REVIEW_REQUIRED`。授权复核者用 `verification review` 和逐项 `--confirm` 准备签名请求，在仓库外签署原始请求字节，再用 `verification attach` 导入。导入必须通过受保护的验证信任锚与实时证据检查。fail 置为 `failed`，并创建缺陷记录。签名记录仍绑定 `target_head_sha`。
 8. 同一模型的另一个会话可以算独立验证（会话必须可区分），但要在报告里写明“同模型独立验证”，不要暗示跨模型。验证记录不能跨 Goal 复用；同一 `evidence_id` 复用会被拒绝。缺少 criterion 映射的旧 pass 记录可读，但不能作为 Goal 达成依据。
 
 ## 流程：缺陷

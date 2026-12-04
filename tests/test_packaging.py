@@ -56,7 +56,7 @@ class DistributionInputsTest(unittest.TestCase):
                           f'setup.py 必须把 Skill 复制到 bootstrap 回退查找的 {relative}')
         self.assertIn("ROOT / 'skill' / 'project-memory'", shim,
                       '构建副本必须来自唯一的 canonical skill/ 源树')
-        self.assertIn("cmdclass={'build_py': build_py_with_skill}", shim,
+        self.assertIn("'build_py': build_py_with_skill", shim,
                       '复制必须挂在 build_py 上，否则 wheel 里不会有资源')
 
     def test_build_shim_fails_closed_without_the_skill_tree(self):

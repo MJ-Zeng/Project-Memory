@@ -35,9 +35,15 @@ def _wsl_exe() -> str:
     return os.environ.get(WSL_EXE_ENV, '').strip() or 'wsl.exe'
 
 
+def _native_wsl_distro() -> str:
+    if os.name == 'posix' and 'microsoft' in os.uname().release.casefold():
+        return os.environ.get('WSL_DISTRO_NAME', '').strip()
+    return ''
+
+
 def _distro(distro: str | None) -> str:
-    value = (distro or os.environ.get(WSL_DISTRO_ENV, '') or '').strip()
-    if value and not _DISTRO_RE.match(value):
+    value = (distro or os.environ.get(WSL_DISTRO_ENV, '')).strip() or _native_wsl_distro()
+    if value and not _DISTRO_RE.fullmatch(value):
         raise PMError(f'非法的 WSL 发行版名称：{value}')
     return value
 
@@ -74,6 +80,11 @@ def run_wsl(args: list[str], *, timeout: int = 60, input_text: str | None = None
 
 def to_wsl_path(path: Path | str, distro: str | None = None) -> str:
     value = str(path)
+    native = _native_wsl_distro()
+    if native and value.startswith('/'):
+        if _distro(distro) != native:
+            raise PMError('WSL 内的本地路径必须使用当前发行版')
+        return value
     result = run_wsl(['-e', 'wslpath', '-a', value], timeout=30, distro=distro)
     if result.returncode == 0:
         text = (result.stdout or '').strip().splitlines()

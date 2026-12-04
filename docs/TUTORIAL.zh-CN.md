@@ -233,9 +233,8 @@ rm -rf "$DEMO"
 |---|---|---|
 | 适用场景 | 新仓库，还没有成体系的文档 | 已有 `doc/`、`doc/new_doc` 或多根布局 |
 | 文档根 | 默认 `docs` | 必须显式传 `--docs-root` |
-| 生成内容 | INDEX、CURRENT_STATE、架构占位、GitHub 模板、审计 workflow | 只建 `.project-memory/` 和 ADR 目录说明 |
-| `entry_doc` | 自动指向 `docs/CURRENT_STATE.md`，但还没有核验 | `null`，需要补文档后手动设置 |
-| 风险 | 可能与已有 `doc/` 竞争 | 不碰旧文档，但需要自己补入口 |
+| 生成内容 | INDEX、CURRENT_STATE、架构占位、GitHub 模板、审计 workflow | `.project-memory/`、ADR 目录说明和可选的入口草稿 |
+| `entry_doc` | 自动指向 `docs/CURRENT_STATE.md`，待核验 | 用 `--entry-doc` 选择规范根内的 Markdown，省略时为 `null` |
 
 如果仓库里已经有 `doc/`，而你没有显式传 `--docs-root docs`，`init` 会拒绝创建 `docs/`。这是为了避免出现两个文档来源。
 
@@ -252,15 +251,20 @@ project-memory init --repo /path/to/repo --install both
 ```bash
 project-memory init --repo /path/to/workspace --install none --profile overlay \
   --docs-root doc/new_doc \
+  --entry-doc doc/new_doc/CURRENT_STATE.md \
   --mirror-root path/to/read-only-mirror \
   --legacy-root doc/_legacy_2026-10-23
 ```
 
-`mirror_roots` 是只读副本。工具会检查漂移，但不允许把镜像内容复制回来。`legacy_roots` 默认不参与检索。`mirror_policy` 默认是 `active`，只有人明确接受已知漂移后，才能改成 `frozen`。冻结后漂移降为 medium，仍然会报告。
+如果不确定怎么开始，先跑 `project-memory doctor --repo /path/to/workspace`。仓库只有一个 `docs/` 或 `doc/` 时，它会建议 overlay 命令。两个目录都存在时，先确认哪个目录是规范文档根。
+
+指定的入口已存在时保留文件。缺失时生成 `draft`。可以从入口链接已有的 reStructuredText 等资料，任务检索读取 Markdown 中的说明。`mirror_roots` 是只读副本，`legacy_roots` 默认不参与检索。`mirror_policy` 默认是 `active`，由人确认后可改为 `frozen`，已知漂移继续以 medium 报告。
+
+配置已存在时，`project-memory init --repo . --install both` 可以补装 Skill。先读输出中的 `layout_source`、`doc_roots` 和 `entry_doc`，确认实际使用的布局，再用 `git status --short` 检查新增文件。重复初始化沿用现有配置，只补齐工具、模板和指定的 Skill 文件。需要调整布局时直接审查并修改 `.project-memory/config.json`。
 
 ### 2.3 初始化后由人完成的六件事
 
-1. 填入口文档，核对后写 `last_verified_at`。overlay 还要补建入口，并在 `.project-memory/config.json` 设置 `entry_doc`。
+1. 填入口文档，审查通过后设为 `current` 并填写 `last_verified_at`。overlay 省略 `--entry-doc` 时，可在核对入口后于 `.project-memory/config.json` 设置 `entry_doc`。
 2. 参考 `.github/CODEOWNERS.example` 配置真正的 `.github/CODEOWNERS`。示例本身不生效。
 3. 在 GitHub 开启分支 Ruleset、必需审查和必需状态检查。CLI 没有权限做这些。
 4. 检查生成的工作流，把 Action 固定到审核过的完整 SHA，并按组织策略调整权限。
@@ -422,7 +426,7 @@ project-memory search \
 | `sync-tooling` | 刷新仓库内 vendored 工具；默认只预览，`--write` 才写 |
 | `mcp` | 启动只读 MCP stdio 服务：状态、词法检索、验证耗时 |
 
-本地 `verify` 以退出码 2 结束并记录 `MANUAL_REVIEW_REQUIRED` 是正确结果，不是故障；`achieved` 与 `VERIFIED` 需要仓库外受保护信任锚，单用户主机上不可达。
+本地 `verify` 输出 `MANUAL_REVIEW_REQUIRED` 时返回 2。授权复核者确认覆盖后，可用 `verification request` 导出待签文件，再通过 `verification attach` 导入外部签名。`VERIFIED` 与可信的 `achieved` 仍需受保护信任锚。详见[覆盖复核签名](OPERATIONS.zh-CN.md#覆盖复核签名)。
 
 ---
 
@@ -537,9 +541,31 @@ project-memory audit --repo . --scope current --fail-on high
 
 ### 6.3 多个 Agent 怎么协作
 
-同一个任务、不同 Agent，各自用唯一的 `run-id`，交接记录不会互相覆盖。第二个 Agent 只读入口和上一份 `handoff`，不要复制完整聊天上下文。交接里写事实和证据路径，例如提交、日志、测试命令与结果。
+同一个任务的每个会话使用独立的 `run-id`。已有 Goal 时，执行者可按下列顺序登记、写检查点和交接。示例中的目标、任务、Agent 和模型标识需要替换成实际值。
 
-任何 Agent 的输出都停留在 `reported_unverified`，直到人或 CI 独立核对。
+```bash
+project-memory run start --repo . --goal G-PAGE-SIZE --task page-size --run-id page-01 --agent dev-agent --model-provider PROVIDER --model-id MODEL --session-id SESSION
+project-memory run checkpoint --repo . --task page-size --run-id page-01 --completed '限制页大小上限 100' --remaining '补齐页大小下限 1' --evidence paging.py
+project-memory run finish --repo . --task page-size --run-id page-01 --completed '限制页大小上限 100' --remaining '补齐页大小下限 1' --next-action '实现下限后复核缺省值 20' --changed-file paging.py
+```
+
+第二个 Agent 需要仓库路径和任务 ID。如果任务 ID 在多个目标下复用，再提供目标 ID。
+
+```bash
+project-memory run resume --repo . --task page-size --goal G-PAGE-SIZE
+```
+
+先看 `status` 和 `checks`，再核对 `completed`、`remaining`、`evidence` 及提交。当前执行自己的交接或检查点优先，已有的上一份交接可在 `inherited_handoff` 阅读。进度记录中的测试、结论和后续动作都需要复核。确认后以新的 `run-id` 开始接续，由实际验证者记录独立验证结果。
+
+本地验证先用 `test-run` 针对候选提交生成收据。用 `goal show` 查看 `goal.success_criteria`。同一份收据覆盖多项标准时，为每项必达标准分别传入 `--covers ID '哪条断言覆盖了这项标准'`。例如 C1 要求缺省值为 20，C2 要求将页大小限制在 1 到 100：
+
+```bash
+project-memory verify --repo . --target-run page-01 --verifier-run page-review --standard '分页行为' --verdict pass --evidence-level locally_observed --test-receipt EXE-ID --covers C1 '缺省参数的断言检查结果为 20' --covers C2 '0 和 101 的断言分别检查返回 1 和 100' --dry-run
+```
+
+示例中的 `page-review` 是已登记的独立验证执行，`EXE-ID` 替换为实际收据 ID。缺项时看 `mapping.missing`。成功生成预览后可去掉 `--dry-run` 保存。待审时 JSON 的 `status` 为 `MANUAL_REVIEW_REQUIRED`，退出码为 2。维护者可在 `project-memory status` 找到当前提交的待复核记录，并按提示用 `verification review` 核对各标准的说明、收据与执行来源。详细字段和多份收据的映射格式见 [独立验证工作流](../skill/project-memory/references/workflows.md#独立验证) 与 [成功标准证据映射](../skill/project-memory/references/data-contracts.md#criterion-evidence-mapping)。
+
+验证会绑定执行者和验证者两份运行记录。要为验证会话留交接，先结束该会话，再写验证记录。若之后改动任一运行记录，需针对新记录重新验证。
 
 ### 6.4 Token 成本
 

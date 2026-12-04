@@ -5,8 +5,8 @@ archive, sdist, wheel, ``sha256sums.txt``, ``BUILD-INFO.json``), asks GitHub
 for an artifact attestation over the built files and uploads everything as
 workflow artifacts.  It deliberately does not create a tag or a Release.
 
-These tests read the workflow as text; they never touch the network, never run
-a workflow step and never call GitHub.  Parsing stays regex/line based (the
+These tests read the workflow as text. The package version check runs on
+disposable archives without GitHub or network access. Parsing stays regex/line based (the
 same loose-but-explicit style as ``test_b7_ci_second_identity.py``) instead of
 a full YAML parse, so no new dependency is needed.
 
@@ -24,8 +24,16 @@ So these tests lock the shape that makes those claims *checkable* and honest:
 narrow triggers, minimal permissions, pinned actions, no Release-creating call
 and no secret reachable from the job.
 """
+import io
+import os
 import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+import textwrap
 import unittest
+import zipfile
 from pathlib import Path
 
 WORKFLOW = (Path(__file__).resolve().parents[1]
@@ -253,6 +261,36 @@ class ReleaseWorkflowStaticTest(unittest.TestCase):
         self.assertIn('dist/sha256sums.txt', self.text)
         self.assertIn('sha256sum --text', self.text,
                       '--text 固定 "<hex>  <name>" 双空格格式')
+
+    def test_package_versions_are_checked_before_attestation(self):
+        name = '- name: Check package version against build ref'
+        self.assertLess(self.text.index(name), self.text.index('- name: Attest build provenance'))
+        lines = self.step_window(name)
+        start = next(i for i, line in enumerate(lines) if "python - <<'PY'" in line)
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].strip() == 'PY')
+        source = textwrap.dedent('\n'.join(lines[start + 1:end]))
+        with tempfile.TemporaryDirectory() as directory:
+            dist = Path(directory) / 'dist'
+            dist.mkdir()
+            with zipfile.ZipFile(dist / 'project_memory_skill-1.3.0-py3-none-any.whl', 'w') as archive:
+                archive.writestr('project_memory_skill-1.3.0.dist-info/METADATA', 'Version: 1.3.0\n')
+
+            for sdist_version, ref, expected in [
+                ('1.3.0', 'refs/tags/v1.3.0', 0),
+                ('1.3.0', 'refs/heads/codex/test', 0),
+                ('1.3.0', 'refs/tags/v1.2.1', 1),
+                ('1.2.1', 'refs/tags/v1.3.0', 1),
+            ]:
+                with self.subTest(sdist=sdist_version, ref=ref):
+                    metadata = f'Version: {sdist_version}\n'.encode()
+                    member = tarfile.TarInfo('project_memory_skill/PKG-INFO')
+                    member.size = len(metadata)
+                    with tarfile.open(dist / 'project_memory_skill.tar.gz', 'w:gz') as archive:
+                        archive.addfile(member, io.BytesIO(metadata))
+                    env = {**os.environ, 'PM_BUILD_REF': ref, 'PYTHONUTF8': '1'}
+                    result = subprocess.run([sys.executable, '-c', source], cwd=directory,
+                                            capture_output=True, encoding='utf-8', env=env)
+                    self.assertEqual(result.returncode, expected, result.stderr)
 
     def test_checksum_manifest_excludes_itself(self):
         # 清单若把自己的哈希也算进去，`sha256sum -c` 就永远对不上：写完清单再校验

@@ -65,14 +65,14 @@
 
 ### Criterion Evidence Mapping
 
-pass 验证必须提供 `--criterion-evidence` JSON（模板见 `assets/criterion-evidence.schema.json`）。每个必达标准一条：
+pass 验证要求每项必达标准有对应证据。单份本地收据可用 `--covers ID '覆盖说明'` 生成映射，覆盖复核状态为 `unconfirmed`。多份收据、外部证据或显式复核声明用 `--criterion-evidence` JSON，结构见 `assets/criterion-evidence.schema.json`。
 
 | 字段 | 说明 |
 |---|---|
 | `criterion_id` | Goal 中的标准 ID，必须存在 |
 | `goal_id` / `task_id` | 必须与验证目标和执行任务一致 |
 | `criterion_description` | 必须与 Goal 标准文本一致；不一致不能确认覆盖 |
-| `target_repository` | 必须是当前仓库名或路径 |
+| `target_repository` | 必须与当前仓库身份、名称或路径匹配 |
 | `target_commit_sha` | 完整 40 位 SHA，必须等于被验证执行的 head |
 | `evidence_id` | 稳定的证据 ID；跨 Goal 复用会被拒绝 |
 | `evidence_source` | `test`、`check`、`command`、`ci` 或 `review` |
@@ -86,7 +86,7 @@ pass 验证必须提供 `--criterion-evidence` JSON（模板见 `assets/criterio
 | `independent_verifier` | 必须等于 verifier run 的 agent；与被验证执行的 agent 相同且 model/session 也相同时拒绝 |
 | `verification_result` | `pass`、`fail` 或 `inconclusive`；pass 验证中必须是 `pass` |
 
-映射必须覆盖全部必达标准并绑定同一个 `target_commit_sha`。字段齐全但 coverage 未确认时返回 `INSUFFICIENT_EVIDENCE`；只覆盖部分标准时返回 `PARTIAL_COVERAGE`；存在未关闭 high 缺陷时返回 `BLOCKED_BY_DEFECT`。这些状态都不会写 pass 记录，也不会把执行置为 `verified`。
+映射必须覆盖全部必达标准并绑定同一个 `target_commit_sha`。执行证据完整且语义覆盖待审时返回 `MANUAL_REVIEW_REQUIRED`。缺少映射时返回 `INSUFFICIENT_EVIDENCE`，只覆盖部分标准时返回 `PARTIAL_COVERAGE`，存在未关闭 high 缺陷时返回 `BLOCKED_BY_DEFECT`。后面三种结果均阻断记录 pass。待审记录的 `verified` 仍为 `false`。
 
 `confirmed` 与 `human_confirmed` 都只是调用者声明：前者是独立 verifier 的覆盖复核声明，后者可附 `coverage_review_ref` 声明人工复核来源。二者都不会让本地记录自动获得正式信任；正式信任仍需仓库外受保护来源对验证记录做分离签名并验签通过，且不替代独立验证与人工审批。
 
@@ -224,11 +224,13 @@ CLI 的 `verify --evidence-level` 接受 `agent_claimed` 与 `locally_observed`�
 - 只有日志和退出码、但没有 criterion 映射时返回 `INSUFFICIENT_EVIDENCE`；只覆盖部分标准时返回 `PARTIAL_COVERAGE`。
 - `verified = (verdict == pass) and (evidence_level != agent_claimed) and not stale and mapping_status == complete and no high findings and authority.trusted`。
 - 本地 CLI 没有签名能力，所以 `verified` 恒为 false；只有外部签名器对记录做 detached signature 并通过 `PROJECT_MEMORY_TRUST_ANCHOR` 验证后，才可能变成 `VERIFIED`。
-- pass 且 `status=VERIFIED` 才把目标执行置为 `verified`；fail 置为 `failed`。
-- 验证记录不可变。代码变化后要重新验证，生成新记录。
+- fail 会将目标执行置为 `failed`。覆盖复核签名更新同一验证 ID，原执行记录继续作为签名绑定的输入。
+- 新记录在 Goal 已受 Git 跟踪时使用 `checks.tests.tracked_change_scope=exclude_audit_and_bound_goal`。该文件的定义以 `tracked_goal_definition_sha256` 单独绑定，登记证据、更新状态或修订元数据可保留现有验证。代码或 Goal 定义变化后需要重新验证。旧记录要继续用于已更新的 Goal，须同时满足 Goal 定义与 HEAD 一致，以及排除该 Goal 文件后的状态和差异摘要与原记录完全一致。
 - 缺少 criterion 映射的旧 pass 记录可读，但 `goal evidence` 不会接受它作为标准达成依据；`reconcile` 会报告 `pass_without_criterion_mapping`。
 
 `findings` 在验证记录里是缺陷 ID 数组。缺陷记录保留原始位置、复现和严重度。
+
+回传文件为 `verification_signed_result`（`schema_version=1.0`），包含 `repo_id`、带覆盖复核签名的 `verification` 和 `execution_sources`。来源按仓库相对路径索引，值为原始签名 JSON 的 Base64。导入会与本地草稿重建的稳定载荷比较，并用本地信任锚核验覆盖与执行来源签名。
 
 ## 审批事件
 

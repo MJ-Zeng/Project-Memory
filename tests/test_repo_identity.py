@@ -14,6 +14,7 @@ mapping written in checkout A still names the repository when verification runs
 in checkout B (F-2).
 """
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -21,13 +22,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from unittest import mock
 
 from project_memory import authority, execution
 from project_memory.common import PMError
 from project_memory.coordination import (create_goal, finish_run, start_run,
                                          verify_run, _verification_current)
 from project_memory.execution import run_command, verify_receipt
+from project_memory.receipt_bundle import receipt_export, receipt_import
 
 CRITERION = '模块通过测试'
 REMOTE_A = 'https://github.com/pilot-org/repo-a'
@@ -82,6 +85,68 @@ class RepoIdentityTest(unittest.TestCase):
         self.git_at(other, 'add', 'README.md')
         self.git_at(other, 'commit', '-qm', 'other base')
         return other
+
+    def test_receipt_bundle_imports_into_fresh_checkout_without_populating_execution_cache(self):
+        target = self.copy_to('fresh-reviewer')
+        out = self.make_receipt()
+        receipt_id = out['receipt']['receipt_id']
+        original = (self.repo / out['path']).read_bytes()
+        bundle = self.root / 'receipt-bundle'
+        exported = receipt_export(self.repo, receipt_id, bundle)
+        self.assertFalse((target / '.project-memory').exists())
+        with mock.patch('project_memory.common.os.rename', wraps=os.rename,
+                        side_effect=[PermissionError('temporary sharing violation'), mock.DEFAULT]) as rename:
+            imported = receipt_import(target, bundle)
+        self.assertEqual(rename.call_count, 2)
+        self.assertEqual(imported['receipt_sha256'], exported['receipt_sha256'])
+        self.assertTrue(imported['snapshot_created'])
+        self.assertEqual((target / out['path']).read_bytes(), original)
+        self.assertEqual((target / out['log']).read_bytes(), (self.repo / out['log']).read_bytes())
+        self.assertTrue(verify_receipt(target, receipt_id)['valid'])
+        self.assertFalse((target / '.project-memory/snapshots').exists())
+        replay = receipt_import(target, bundle)
+        self.assertEqual(replay['created'], [])
+        self.assertFalse(replay['snapshot_created'])
+        execution.create_snapshot(target, self.base)
+        self.assertTrue((target / '.project-memory/snapshots' / out['receipt']['snapshot_id'] / 'tree').is_dir())
+        self.assertTrue(verify_receipt(target, receipt_id)['valid'])
+
+    def test_snapshot_digest_keeps_legacy_windows_evidence_readable(self):
+        tree = self.root / 'snapshot'
+        tree.mkdir()
+        names = ('alpha.txt', 'Bravo.txt', '.project.md')
+        for name in names:
+            (tree / name).write_bytes(name.encode())
+        original_order = sorted(names, key=PureWindowsPath)
+        original_payload = '\n'.join(f'{name.lstrip("./")}\x1f{hashlib.sha256(name.encode()).hexdigest()}'
+                                     for name in original_order)
+        old_digest = hashlib.sha256(original_payload.encode()).hexdigest()
+        current, files = execution._tree_digest(tree)
+        self.assertNotEqual(current, old_digest)
+        self.assertIn('.project.md', files)
+        self.assertEqual(execution._tree_digest(tree, expected=old_digest)[0], old_digest)
+
+    def test_receipt_bundle_rejects_foreign_repository_and_changed_evidence_before_import(self):
+        target = self.copy_to('fresh-reviewer')
+        foreign = self.make_other_repo('unrelated')
+        out = self.make_receipt()
+        bundle = self.root / 'receipt-bundle'
+        receipt_export(self.repo, out['receipt']['receipt_id'], bundle)
+        with self.assertRaisesRegex(PMError, '收据属于其他仓库'):
+            receipt_import(foreign, bundle)
+        self.assertFalse((foreign / '.project-memory').exists())
+        snapshot_file = (bundle / '.project-memory/receipt-snapshots'
+                         / out['receipt']['receipt_id'] / 'tree/README.md')
+        original = snapshot_file.read_bytes()
+        snapshot_file.write_text('changed snapshot', encoding='utf-8')
+        with self.assertRaisesRegex(PMError, '快照内容哈希'):
+            receipt_import(target, bundle)
+        self.assertFalse((target / '.project-memory').exists())
+        snapshot_file.write_bytes(original)
+        (bundle / out['log']).write_text('changed log', encoding='utf-8')
+        with self.assertRaisesRegex(PMError, '日志内容哈希'):
+            receipt_import(target, bundle)
+        self.assertFalse((target / '.project-memory').exists())
 
     def prepare_verification(self):
         create_goal(self.repo, 'G-1', 'G-1 title', 'background', 'outcome',

@@ -36,8 +36,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ANCHOR_ENV = 'PROJECT_MEMORY_TRUST_ANCHOR'
+EXECUTION_ANCHOR_ENV = 'PROJECT_MEMORY_EXECUTION_ANCHOR'
 APPROVAL_ANCHOR_ENV = 'PROJECT_MEMORY_APPROVAL_ANCHOR'
 TRUST_ANCHOR_JSON_ENV = 'PROJECT_MEMORY_TRUST_ANCHOR_JSON'
+EXECUTION_ANCHOR_JSON_ENV = 'PROJECT_MEMORY_EXECUTION_ANCHOR_JSON'
 APPROVAL_ANCHOR_JSON_ENV = 'PROJECT_MEMORY_APPROVAL_ANCHOR_JSON'
 CI_CONTEXT_ENV = 'GITHUB_ACTIONS'
 ANCHOR_SCHEMA = '1.0'
@@ -303,6 +305,27 @@ def _ecdsa_verify(point_x: int, point_y: int, message: bytes, signature: bytes) 
     return scaled is not None and scaled[0] % _P256_N == radius
 
 
+def _verification_key(anchor: dict, algorithm: str) -> tuple[str, int, int]:
+    try:
+        kind, first, second = _public_key(anchor.get('public_key_pem'))
+    except (ValueError, IndexError) as exc:
+        raise _DerError(f'信任锚公钥无法解析：{exc}') from exc
+    if algorithm != f'{kind}-sha256':
+        raise _DerError(f'验签实现与信任锚公钥不匹配（algorithm={algorithm}，密钥类型={kind}）')
+    if kind == 'rsa' and first.bit_length() > 8 * MAX_SIGNATURE_BYTES:
+        raise _DerError('RSA 公钥超过支持的签名长度')
+    if kind == 'ecdsa' and (not (0 < first < _P256_P and 0 <= second < _P256_P)
+                            or not _point_on_curve(first, second)):
+        raise _DerError('ECDSA 公钥不在 P-256 曲线上')
+    return kind, first, second
+
+
+def verification_key_fingerprint(anchor: dict) -> str:
+    """Validate the key with the signature verifier's rules and return its public fingerprint."""
+    _verification_key(anchor, anchor.get('algorithm'))
+    return public_key_fingerprint(anchor['public_key_pem'])
+
+
 def _verify_signature(anchor: dict, payload: bytes, signature_b64: str,
                       algorithm: str) -> tuple[bool, str]:
     """Check a detached signature with the pinned in-process implementation.
@@ -318,12 +341,9 @@ def _verify_signature(anchor: dict, payload: bytes, signature_b64: str,
     if not signature:
         return False, '签名为空'
     try:
-        kind, first, second = _public_key(anchor.get('public_key_pem'))
-    except (_DerError, ValueError, IndexError) as exc:
-        return False, f'信任锚公钥无法解析：{exc}'
-    expected = {'rsa-sha256': 'rsa', 'ecdsa-sha256': 'ecdsa'}.get(algorithm)
-    if expected != kind:
-        return False, f'验签实现与信任锚公钥不匹配（algorithm={algorithm}，密钥类型={kind}）'
+        kind, first, second = _verification_key(anchor, algorithm)
+    except _DerError as exc:
+        return False, str(exc)
     try:
         if kind == 'rsa':
             verified = _rsa_verify(first, second, payload, signature)
@@ -569,10 +589,14 @@ def _env_value(name: str | None) -> str:
         return os.environ.get(ANCHOR_ENV, '')
     if name == APPROVAL_ANCHOR_ENV:
         return os.environ.get(APPROVAL_ANCHOR_ENV, '')
+    if name == EXECUTION_ANCHOR_ENV:
+        return os.environ.get(EXECUTION_ANCHOR_ENV, '')
     if name == TRUST_ANCHOR_JSON_ENV:
         return os.environ.get(TRUST_ANCHOR_JSON_ENV, '')
     if name == APPROVAL_ANCHOR_JSON_ENV:
         return os.environ.get(APPROVAL_ANCHOR_JSON_ENV, '')
+    if name == EXECUTION_ANCHOR_JSON_ENV:
+        return os.environ.get(EXECUTION_ANCHOR_JSON_ENV, '')
     if name == CI_CONTEXT_ENV:
         return os.environ.get(CI_CONTEXT_ENV, '')
     return ''
@@ -665,6 +689,47 @@ def load_anchor(repo: Path, env_name: str = ANCHOR_ENV,
         return None, (f'未配置受保护的信任锚（{env_name}）；'
                       f'{json_env} 只在 CI（{CI_CONTEXT_ENV}=true）中生效')
     return None, f'未配置受保护的信任锚（{env_name}）'
+
+
+def separate_execution_anchor_configured() -> bool:
+    # A configured but missing CI secret is often passed as the empty string.
+    # That still opts into separation and must never select the shared key.
+    return EXECUTION_ANCHOR_ENV in os.environ or EXECUTION_ANCHOR_JSON_ENV in os.environ
+
+
+def _distinct_anchor(anchor: dict, other_anchors: tuple[dict | None, ...], label: str) -> tuple[dict | None, str]:
+    try:
+        key = _verification_key(anchor, anchor['algorithm'])
+        # Compare decoded key material rather than envelope identity or PEM bytes.
+        if any(other is not None and key == _public_key(other['public_key_pem']) for other in other_anchors):
+            return None, f'{label}与其他签名职责使用了同一公钥，请为各职责配置独立密钥'
+    except (ValueError, IndexError) as exc:
+        return None, f'无法核对{label}的密钥用途：{exc}'
+    return anchor, 'ok'
+
+
+def load_execution_anchor(repo: Path) -> tuple[dict | None, str]:
+    """Load the execution signer independently when dedicated configuration is present."""
+    if not separate_execution_anchor_configured():
+        return load_anchor(repo, json_env=TRUST_ANCHOR_JSON_ENV)
+    anchor, reason = load_anchor(repo, EXECUTION_ANCHOR_ENV, json_env=EXECUTION_ANCHOR_JSON_ENV)
+    if anchor is None:
+        return None, reason
+    reviewer, _ = load_anchor(repo, json_env=TRUST_ANCHOR_JSON_ENV)
+    return _distinct_anchor(anchor, (reviewer,), '执行签名')
+
+
+def _load_execution_exception_anchor(repo: Path) -> tuple[dict | None, str]:
+    if not separate_execution_anchor_configured():
+        return load_anchor(repo, json_env=TRUST_ANCHOR_JSON_ENV)
+    execution, reason = load_execution_anchor(repo)
+    if execution is None:
+        return None, reason
+    approval, reason = load_anchor(repo, APPROVAL_ANCHOR_ENV, json_env=APPROVAL_ANCHOR_JSON_ENV)
+    if approval is None:
+        return None, reason
+    reviewer, _ = load_anchor(repo, json_env=TRUST_ANCHOR_JSON_ENV)
+    return _distinct_anchor(approval, (execution, reviewer), '执行例外审批')
 
 
 def load_anchor_document(path) -> tuple[dict | None, str]:
@@ -766,7 +831,11 @@ def _execution_record_authority(repo: Path, record: dict, label: str,
                                 env_name: str = ANCHOR_ENV,
                                 json_env: str | None = TRUST_ANCHOR_JSON_ENV) -> dict:
     """Verify an execution record against the protected anchor; fail closed."""
-    anchor, anchor_reason = load_anchor(repo, env_name, json_env=json_env)
+    return _signed_record_authority(record, label, load_anchor(repo, env_name, json_env=json_env))
+
+
+def _signed_record_authority(record: dict, label: str, anchor_result: tuple[dict | None, str]) -> dict:
+    anchor, anchor_reason = anchor_result
     if anchor is None:
         return {'trusted': False, 'status': 'unconfigured',
                 'reason': anchor_reason, 'anchor_id': None, 'issuer': None}
@@ -807,12 +876,16 @@ def _execution_record_authority(repo: Path, record: dict, label: str,
 
 def verify_execution_attestation_authority(repo: Path, record: dict) -> dict:
     """Return the authority status of a signed execution attestation."""
-    return _execution_record_authority(repo, record, '执行 attestation')
+    return _signed_record_authority(record, '执行 attestation', load_execution_anchor(repo))
 
 
 def verify_execution_exception_authority(repo: Path, record: dict) -> dict:
     """Return the authority status of a signed human exception."""
-    return _execution_record_authority(repo, record, '人类例外')
+    verdict = _signed_record_authority(record, '人类例外', _load_execution_exception_anchor(repo))
+    if (separate_execution_anchor_configured() and verdict['trusted']
+            and record.get('issued_by') != verdict['issuer']):
+        return {**verdict, 'trusted': False, 'status': 'untrusted', 'reason': '人类例外的 issued_by 与审批签名人不一致'}
+    return verdict
 
 
 def signed_record_payload(record: dict) -> bytes:
