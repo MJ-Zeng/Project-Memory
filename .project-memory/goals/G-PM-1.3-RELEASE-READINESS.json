@@ -46,7 +46,7 @@
   "outcome": "在可复核的 CI、生产信任锚和真实团队试点基础上，将 1.3.0 候选版推进到可持续使用的正式版本。",
   "owner": "PM-01",
   "prs": [],
-  "revision": 6,
+  "revision": 7,
   "schema_version": "1.2",
   "status": "active",
   "success_criteria": [
@@ -88,7 +88,14 @@
       "statement": "feat/verification-completion 合并到 dev/v1.0，并从该提交生成可安装、可复核的 1.3.0 制品。"
     },
     {
-      "evidence": [],
+      "evidence": [
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "三轮隔离模拟团队试点：无锚负向阻断、三轮签名收尾通过、错误任务负向阻断，证据目录保持不变。该证据用于阶段验收，仍需真实团队试点。",
+          "ref": ".pytest_cache/goal-release/simulated-pilot-result.json"
+        }
+      ],
       "id": "C4",
       "required": true,
       "statement": "至少完成一轮真实团队试点，执行、独立复核、Goal 证据登记和 finish --verification 全链路通过。"
@@ -101,5 +108,5 @@
     }
   ],
   "title": "Project Memory 1.3.0 发布与真实试点",
-  "updated_at": "2026-12-04T14:55:36+00:00"
+  "updated_at": "2026-12-04T23:59:15+00:00"
 }
