@@ -46,7 +46,7 @@
   "outcome": "在可复核的 CI、生产信任锚和真实团队试点基础上，将 1.3.0 候选版推进到可持续使用的正式版本。",
   "owner": "PM-01",
   "prs": [],
-  "revision": 4,
+  "revision": 6,
   "schema_version": "1.2",
   "status": "active",
   "success_criteria": [
@@ -70,7 +70,19 @@
       "statement": "执行者、复核者和审批者的生产信任锚完成配置，双角色预检和签名回传通过。"
     },
     {
-      "evidence": [],
+      "evidence": [
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "本地构建 wheel、离线安装并运行 project-memory 1.3.0；尚未发布远程制品。",
+          "ref": ".pytest_cache/goal-release/install-verification.log"
+        },
+        {
+          "kind": "commit",
+          "note": "当前提交已在本地 dev/v1.0 工作树完成 fast-forward 合并。",
+          "ref": "e207235126a3741e87733b953a8032c1b6631977"
+        }
+      ],
       "id": "C3",
       "required": true,
       "statement": "feat/verification-completion 合并到 dev/v1.0，并从该提交生成可安装、可复核的 1.3.0 制品。"
@@ -89,5 +101,5 @@
     }
   ],
   "title": "Project Memory 1.3.0 发布与真实试点",
-  "updated_at": "2026-12-04T14:41:42+00:00"
+  "updated_at": "2026-12-04T14:55:36+00:00"
 }
