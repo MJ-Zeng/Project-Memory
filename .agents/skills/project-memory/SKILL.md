@@ -43,16 +43,21 @@ description: 用于多人、多个 Agent 在同一 GitHub 仓库中协作的项�
 | 中断前记录 | `run checkpoint` | 写不可变检查点，不改变执行状态 |
 | 结束一次执行 | `run finish` | 生成交接记录，状态为 submitted/failed/cancelled |
 | 换人或换模型 | `run resume` | 生成接手包，检查基准、head、交接和冲突 |
-| 独立验证 | `verify` | 由另一个执行记录验证目标执行的提交和证据 |
-| 缺陷处理 | `defect list/show/update` | fixed 绑定提交 SHA；verified 只能由复验产生 |
+| 独立验证 | `verify` | 由另一个执行记录验证目标执行的提交和证据；输出待审草稿 |
+| 快照执行 | `test-run` | 在不可变 Git 提交快照中执行命令并生成执行收据（WSL2 / Linux Bubblewrap / `--allow-local-untrusted`） |
+| 耗时统计 | `timing report` | 只读汇总执行收据的改动到验证耗时与命令执行时长 |
+| 复核移交与签名 | `verification` | 预检、探测、审阅摘要、跨工作区包移交与复核签名回传 |
+| 来源与收据移交 | `execution-attestation` / `receipt` | 为既有隔离收据附加仓库外来源签名，或跨检出移交收据包 |
+| 缺陷处理 | `defect list/show/update` | fixed 绑定提交 SHA；verified 只能由受信任复验签名产生 |
+| 签名审批与证据清单 | `approval` / `evidence` | 签名审批事件与签名证据清单的请求、附加与验签 |
 | 知识对账 | `reconcile` | 对账 Goal、执行、验证、缺陷、ADR 和文档；只报告 |
-| 同步工具副本 | `sync-tooling` | 默认 dry-run；`--write` 不删除多余文件，不覆盖已安装 Skill |
+| 同步工具副本 | `sync-tooling` | 默认 dry-run；`--write` 不删除多余文件，不覆盖已安装 Skill，保持 LF 与权限 |
 | 开始任务 | `start` | 读取 Issue 或本地任务文件，输出 `task_context` |
-| Agent 或人员交接 | `handoff` | 按 task 和 run ID 生成原子、幂等的 `agent_handoff` |
-| 收尾 | `finish` | 输出 `completion_report`，不自动关闭任务 |
+| Agent 或人员交接 | `handoff` | 按 task 和 run ID 生成原子、幂等的 `agent_handoff`（需写已完成或剩余项） |
+| 收尾 | `finish` | 输出 `completion_report`（通用模式或 `--verification`），不自动关闭任务 |
 | 设计选择 | `decision` | 只创建 `proposed` ADR |
 | 写文档 | `new-doc` | 创建固定 frontmatter 的 canonical 或 evidence 文档 |
-| 检查知识一致性 | `audit` | 结构检查加带标签的启发式发现；零篇 canonical 文档算 high |
+| 检查知识一致性与审计链 | `audit` | 结构检查加带标签的启发式发现（`audit verify/head/migrate/checkpoint-*` 管审计账本） |
 | 关系图 | `graph` | 从文档和快照重建证据链接 |
 | 检索 | `search` | 默认词法匹配；排除 legacy 和 mirror |
 
@@ -137,8 +142,9 @@ overlay 采用现有文档根。首次接入可用 `--entry-doc` 选定规范根
 
 1. 验证发现会自动生成 open 缺陷，包含任务、位置、复现、严重度和验证来源。
 2. 修复后用 `defect update --status fixed --fixed-in-sha SHA` 绑定真实的完整提交 SHA。
-3. 复验通过时用 `verify ... --resolves-defect DEF-ID` 把缺陷置为 `verified`。`defect update --status verified` 会被拒绝；对账会检查 `verified_by` 是否指向有效的通过验证。
-4. 不修复要写明理由并走 `wontfix` 或 `closed`。不要删除缺陷记录。
+3. 复验通过时用 `verify ... --resolves-defect DEF-ID` 记录消缺覆盖并生成待审草稿（仍保持 `fixed`）；仅在经受保护信任锚验签通过的 `verification attach` 或 `verification import-result` 后，对应 `fixed` 缺陷才自动升级为 `verified`（`defect update --status verified` 会被拒绝；对账会检查 `verified_by` 是否指向有效的通过验证）。
+4. `test-run`、跨检出移交与签名工作流需要带 `HEAD` 提交的 Git 仓库；无 Git 目录仅可使用本地记忆与文档治理命令，且 macOS 上 `test-run --trusted` 无对应隔离后端会 fail closed。
+5. 不修复要写明理由并走 `wontfix` 或 `closed`。不要删除缺陷记录。
 
 ## 流程：evaluate 与 reconcile
 

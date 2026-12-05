@@ -2,9 +2,13 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；版本号从 1.0.0 起表示本试点的首个发布门槛。历史以 Git 提交为准。
 
-## [1.3.0] — 2026-12-05
+## [Unreleased]
 
-本版把自 `v1.2.1` 以来进入 `dev/v1.0` 的 `1.3.0` 验证与收尾体系、只读产品入口、跨平台打包/初始化字节级一致性、磁盘严格幂等与全链路原子持久化，以及高危缺陷复验闭环（`F-130-12`）打包发布。主线功能合并提交（`cc39b98`，PR #73）已在 GitHub hosted 双平台 CI 矩阵、跨平台打包与签名审批门禁全量通过后并入主线；正式发布事实（tag 对象、Release ID、制品 SHA-256 与 OIDC SLSA provenance）在发版完成后记入 `docs/CURRENT_STATE.md`。
+- 发布后按当前源码（25 个 CLI 主命令、只读 MCP、WSL2/Bubblewrap/无 Git/macOS 边界）对齐 `README.md`、`docs/CURRENT_STATE.md`、`docs/OPERATIONS.zh-CN.md`、`docs/ARCHITECTURE.zh-CN.md`、`docs/TUTORIAL.zh-CN.md` 与 `CHANGELOG.md`，并补齐 `v1.3.0` 公开 Release 事实与托管 CI 证据。
+
+## [1.3.0] — 2026-12-05（已发布：Tag `v1.3.0`、GitHub Release 与 6 枚公开制品）
+
+本版把自 `v1.2.1` 以来进入 `dev/v1.0` 的 `1.3.0` 验证与收尾体系、只读产品入口、跨平台打包/初始化字节级一致性、磁盘严格幂等与全链路原子持久化，以及高危缺陷复验闭环（`F-130-12`）打包发布。主线功能合并提交（`cc39b986af6ecc9972cd9a6f598ad69ce13f0821`，PR #73）与发版前 `CHANGELOG` 落版提交（`1f0994f7643f164641f9d2a8db77e542731e6681`，PR #74）均在 GitHub hosted 双平台 CI 矩阵、跨平台打包与签名审批门禁（Policy `#23924`）全量通过后并入主线；annotated tag `v1.3.0`（对象 `adf6a5f6bee375219e2daf35af6890c723154696`）指向 `1f0994f7643f164641f9d2a8db77e542731e6681`，触发 release run `47518185603`，GitHub Release id `470364173` 于 `2026-12-05T13:54:54Z` 公开并挂 6 枚资产及 SLSA provenance（attestation `76812667`）；制品哈希、来源证明复核与无凭据匿名下载/端到端实测逐条记在 `docs/CURRENT_STATE.md`。
 
 ### 新增
 

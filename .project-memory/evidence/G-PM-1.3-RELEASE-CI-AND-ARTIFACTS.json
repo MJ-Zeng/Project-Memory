@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "kind": "hosted_ci_and_public_release_evidence",
+  "recorded_at": "2026-12-05T14:12:00+00:00",
+  "release": {
+    "tag": "v1.3.0",
+    "tag_object": "adf6a5f6bee375219e2daf35af6890c723154696",
+    "commit_sha": "1f0994f7643f164641f9d2a8db77e542731e6681",
+    "tree_sha": "e44fb2c6ba1137ce98977c41de40811ef21b30d0",
+    "release_id": 470364173,
+    "published_at": "2026-12-05T13:54:54Z",
+    "url": "https://github.com/MJ-Zeng/Project-Memory/releases/tag/v1.3.0",
+    "release_workflow_run": {
+      "run_id": 47518185603,
+      "job_id": 145668344488,
+      "conclusion": "success",
+      "attestation_id": 76812667
+    },
+    "anonymous_public_verification": {
+      "assets_byte_match_6_of_6": true,
+      "sha256sums_4_of_4": true,
+      "attestations_api_count": 1,
+      "clean_venv_e2e_exit_codes": {
+        "version": 0,
+        "stub49_diagnostic": 3,
+        "init_both": 0,
+        "audit": 0,
+        "search": 0
+      }
+    }
+  },
+  "hosted_ci": {
+    "actions_policy_id": 23924,
+    "pr_73": {
+      "head_sha": "8378ac7b76e5a6c7fdf585d8a526970ab812c07a",
+      "merge_sha": "cc39b986af6ecc9972cd9a6f598ad69ce13f0821",
+      "merged_tree": "9cb0bd7ebdb497eaae34cc30486310a86c0654a4",
+      "approval_id": "APR-d6e842a441f6",
+      "approvals_branch_sha": "6471c1f5931c914fab8289fdcf93144bea7fca73",
+      "approval_gate_run": 47500668375,
+      "post_merge_test_run": 47501192957,
+      "post_merge_audit_run": 47501192963
+    },
+    "pr_74": {
+      "head_sha": "19609b958af65830d707263ff7aaf3b0bbced7ce",
+      "merge_sha": "1f0994f7643f164641f9d2a8db77e542731e6681",
+      "merged_tree": "e44fb2c6ba1137ce98977c41de40811ef21b30d0",
+      "approval_id": "APR-f25606642a2b",
+      "approvals_branch_sha": "28ab618e86c39e861c77485b848896c10604905a",
+      "approval_gate_run": 47517789598,
+      "pr_test_run": 47511509687,
+      "pr_audit_run": 47511509635,
+      "post_merge_test_run": 47518005535,
+      "post_merge_audit_run": 47518005527
+    }
+  }
+}

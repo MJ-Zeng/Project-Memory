@@ -274,10 +274,10 @@ pass 条件还要求没有 high 级发现、目标 head 未变化、验证记录
 
 ## 七、后续生产化门槛
 
-1. 用 GitHub App 做细粒度认证，读写服务隔离。
-2. 用 Checks 和 Reviews API 核验 CI、审查身份和目标 SHA，替代口头声明。
+1. 用 GitHub App 做细粒度认证，读写服务隔离（当前 `start`/`finish`/`verify --pr` 只读取只读 REST API）。
+2. 已在 `1.3.0` 实现 `verify --pr`（Checks API 实时拉取）与 `finish --verification`（Pulls + Checks API + `--approval-record` 验签）；若需把提交级签名审批进一步细化为多人类审查员/CODEOWNERS 身份强校验，仍需接入平台侧审查 API 或 GitHub Ruleset。
 3. 接入 GitHub Projects GraphQL 和带条件更新的任务认领。
 4. 文档索引按 commit SHA 做增量缓存；检索使用私有本地 embedding 或 reranker，并带上证据级别和失效标记。
-5. 更严格的 schema validator、循环引用检测、frontmatter 解析和迁移工具。
-6. 多仓库知识 URI、审计日志，以及防止敏感文件进入检索索引的规则。
+5. 为 `skill/project-memory/assets/*.schema.json` 接入 Draft 2020-12 运行时实例校验、循环引用检测，并扩展 frontmatter YAML 与批量迁移工具。
+6. 多仓库知识 URI、跨平台 macOS 隔离执行后端评估，以及防止敏感文件进入检索索引的规则。
 7. 多模型编排只保留接口设计：客户端不支持自动切换时，由人生成 handoff 并在新会话继续；不要做后台调度器。自动编排需要显式的模型能力探测、授权和审计轨迹。

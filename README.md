@@ -115,6 +115,27 @@ Windows 上 `python3` 可能是 Microsoft Store 的别名桩（exit 49），请�
 
 **2026-11-11 增量**：`v1.2.1` 已发布（Tag、Release 与 6 枚公开制品），取代 `v1.2.0` 成为当前发布基线。发新版本的理由是已公开的 `v1.2.0` 制品在 Windows 默认 PATH 下会静默失败（选中 Store 占位别名时无输出地退出 49，`.cmd` 退出 9009），而本文正是让用户走那个入口；tag 与制品一旦公开就不移动、不重发，修复只能随新版本出去。必需检查仍是五个，`strict=true`、`enforce_admins=true` 不变，审查键仍按缺失处理。逐条现状见 [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md)。
 
+**2026-12-05 增量**：`v1.3.0` 已正式发布（Tag、Release `470364173` 与 6 枚公开制品及 SLSA 来源证明），取代 `v1.2.1` 成为当前发布基线；完整发布事实见 [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md)。同日实测发现 GitHub 公开仓库现已默认限制 `pull_request_target` 触发器（直接 `Startup failure`），需在仓库 **Actions → Policies** 添加最小范围策略（本仓 Policy `#23924`：仅放行 `.github/workflows/approval-gate.yml`、限 Write/Maintain/Admin 角色与 `pull_request_target` 事件）后，`approval` 必需门禁才能正常运行；必需检查五个、`strict=true`、`enforce_admins=true` 不变。
+
+## 代码实测能力与适用边界（v1.3.0）
+
+下面能力与边界均按 `project_memory/cli.py`（共 25 个主命令）、`execution.py`、`experience.py`、`mcp_server.py` 与 `completion.py` 当前实现及 2026-12-05 实测结果确定：
+
+### 1. 环境分级：哪些直接可用，哪些强依赖 Git 与特定系统
+
+| 运行条件 | 实测可用能力 | 明确限制与要求 |
+|---|---|---|
+| **无 Git 目录**（仅需 Python 3.11+，`repo_kind: workspace`） | `init`、`sync-tooling`、`status`、`doctor`、`mcp`、`start --task-file`、`handoff`、`finish`（通用离线模式）、`decision`、`new-doc`、`audit`（含 `verify`/`head`/`migrate`）、`graph`、`search`、`goal`、`run`（`start`/`checkpoint`/`finish`/`resume`/`show`/`list`）、`defect`、`timing report`、`reconcile` | `handoff` 必填 `--completed` 或 `--remaining`；`run checkpoint` 须含至少一项进展/位置字段（不能只传 `--note`）；`goal transition` 到 `approved`/`achieved` 时 `--approved-by` 须为完整域名邮箱（如 `lead@example.com`） |
+| **需要带 `HEAD` 提交的 Git 仓库** | `test-run`（快照执行收据）、`verify`（绑定提交与收据）、`approval`、`evidence`、`receipt`、`execution-attestation`、`verification`（`preflight`/`probe-request`/`review`/`export`/`import`/`request`/`attach`/`export-result`/`import-result`）、`finish --verification` | 缺提交时 `test-run` 报 `GIT_HEAD_REQUIRED`（exit 1）；所有跨检出与签名工作流按 `origin` URL + root commit 计算仓库身份，并把提交精确绑定为 40 位 SHA |
+| **`test-run --trusted` 跨平台隔离后端** | Windows 与 WSL2 默认 `wsl`（WSL2 user/mount/pid/net namespace + `tmpfs`）；Linux 主机（非 WSL2）默认 `linux`（原生 `Bubblewrap` `bwrap` + `--unshare-user/pid/net/ipc/uts` + `--cap-drop ALL`） | **macOS（`darwin`）无受信任隔离后端**：传入 `--trusted` 会 fail-closed 报错拒绝执行，仅可使用 `--allow-local-untrusted`（普通子进程，无 OS 隔离；若后续走签名复核需要人类签名 `execution_exception`）。`--trusted` 不允许 `extra_env`，只使用启动器环境白名单 |
+| **仓库外密码学信任锚与只读 GitHub** | `PROJECT_MEMORY_TRUST_ANCHOR`（复核签名 + 审计 checkpoint）、`PROJECT_MEMORY_EXECUTION_ANCHOR`（可选独立执行来源签名）、`PROJECT_MEMORY_APPROVAL_ANCHOR`（PR 审批 + 证据清单） | 本地文件锚若对当前进程可写或属同用户，**有意 fail-closed 拒绝信任**（单用户主机不能自审自批）；`GITHUB_TOKEN` 仅用于只读查询（`start`/`finish`/`verify --pr`），工具不创建 PR、不写 Issue、不自动合并或部署 |
+
+### 2. 主要适用场景与不适用场景
+
+- **场景 A（轻量日常落地，零密钥 5 分钟可用）**：多 Agent / 跨模型 / 跨会话接力开发与工程文档防漂移。用 `init`（或老仓库 `init --profile overlay`）建立规范入口 `entry_doc`，配合 `start`、`status`、`doctor`、`run`、`handoff`、`decision`、`audit --scope current --fail-on high` 与只读 `mcp`（仅 `project_status` / `project_search` / `verification_timing`），解决上下文丢失、过期文档误读与重复踩坑。
+- **场景 B（高规范团队治理，需外置三角色锚与 CI 策略）**：要求执行与复核分离、可追责验收与合并审批门禁的仓库。使用隔离 `test-run --trusted`、`receipt`/`verification` 跨检出包移交与回传、`verify --resolves-defect` 高危缺陷消缺复验、`finish --verification` 只读门禁、`audit checkpoint` 防篡改链，以及 GitHub `approval-gate`（需配合外置签名锚与 `pull_request_target` 最小策略）。
+- **明确不适用场景**：几十行的临时脚本仓库、纯自由脑暴、指望替代 Jira / GitHub Projects 做任务调度，或要求 CLI 自动合并 PR / 自动裁决自然语言语义正确性。
+
 ## 目标、执行与独立验证
 
 目标用可衡量的成功标准描述，不把 Issue 关闭当成完成：
@@ -332,7 +353,7 @@ project-memory goal evidence --repo . --id G-AUTH --criterion C1 \
 
 ### 发布构建与来源证明
 
-`release` 工作流由 `v*` tag 推送或手动 `workflow_dispatch` 触发，产出源码归档、sdist、wheel、`sha256sums.txt` 和 BUILD-INFO.json，向 GitHub 申请 artifact attestation，并把它们一起作为 workflow artifact 上传。它不创建 tag、不发布 Release、不读任何仓库 secret——打 tag、建 Release、挂资产都在工作流之外执行，由所有者本人或经所有者明确授权的 Agent 做（`v1.2.0` 与 `v1.2.1` 即属后者）。外部验证一次 run：下载 artifact → `sha256sum -c sha256sums.txt` → 逐个 `gh attestation verify <文件> --repo MJ-Zeng/Project-Memory`；完整命令、失败判读和已知限制见 [OPERATIONS](docs/OPERATIONS.zh-CN.md#发布构建与来源证明)。attestation 只能在 hosted runner 上签发，本地静态测试锁的是工作流形状；tag 触发路径已经真实跑过三次，最近一次是 `v1.2.1` 的 tag 推送触发 run `42938393414`，绑定提交 `42d1ac9…`，产物已随 Release 公开，逐条事实与核查日期见 [docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)。
+`release` 工作流由 `v*` tag 推送或手动 `workflow_dispatch` 触发，产出源码归档、sdist、wheel、`sha256sums.txt` 和 BUILD-INFO.json，向 GitHub 申请 artifact attestation，并把它们一起作为 workflow artifact 上传。它不创建 tag、不发布 Release、不读任何仓库 secret——打 tag、建 Release、挂资产都在工作流之外执行，由所有者本人或经所有者明确授权的 Agent 做（`v1.2.0`、`v1.2.1` 与 `v1.3.0` 即属后者）。外部验证一次 run：下载 artifact → `sha256sum -c sha256sums.txt` → 逐个 `gh attestation verify <文件> --repo MJ-Zeng/Project-Memory`；完整命令、失败判读和已知限制见 [OPERATIONS](docs/OPERATIONS.zh-CN.md#发布构建与来源证明)。attestation 只能在 hosted runner 上签发，本地静态测试锁的是工作流形状；tag 触发路径已经真实跑过四次，最近一次是 `v1.3.0` 的 tag 推送触发 run `47518185603`，绑定提交 `1f0994f…`，产物已随 Release `470364173` 公开并完成匿名逐字节复核，逐条事实与核查日期见 [docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)。
 
 ## 两种审计范围
 
@@ -378,17 +399,19 @@ Markdown 入口可以链接现有的 reStructuredText 等资料。任务检索�
 | 登记执行 | `run start/checkpoint/finish/show/list` | 写 `.project-memory/runs/` 和 handoff |
 | 恢复执行 | `run resume --task 325 [--run-id run-1]` | 否 |
 | 独立验证 | `verify --target-run A --verifier-run B --standard '...' --verdict pass --evidence-level locally_observed --test-receipt .project-memory/receipts/EXE-*.json ...`；外部取证时加 `--pr 42 --evidence-level externally_verified` | 写验证和缺陷记录 |
-| 快照执行 | `test-run --command '...' (--trusted \| --allow-local-untrusted) [--wsl-distro Ubuntu] [--changed-at ISO8601]`，执行模式必须二选一 | 写快照、日志和收据 |
+| 复核预检、移交与签名 | `verification preflight/probe-request/review/export/import/request/attach/export-result/import-result` | 导出包或写复核签名（`preflight`/`review` 只读） |
+| 快照执行与来源签名 | `test-run --command '...' (--trusted \| --allow-local-untrusted) [--trusted-backend auto\|wsl\|linux] [--wsl-distro Ubuntu] [--changed-at ISO8601]`；`execution-attestation request/attach`；`receipt export/import` | 写快照、日志、收据、来源签名或导出/导入收据包 |
 | 耗时统计 | `timing report [--format json\|markdown] [--limit 100] [--output PATH]` | 否，或写指定报告 |
 | 缺陷跟踪 | `defect list/show/update` | 更新缺陷状态 |
+| 签名审批与证据清单 | `approval request/attach/verify/list`；`evidence request/attach/verify` | 写待签载荷与 `.project-memory/approvals/` 或清单文件（`verify`/`list` 只读） |
 | 知识对账 | `reconcile [--format markdown] [--fail-on high]` | 否，或写指定报告 |
 | 取任务上下文 | `start --issue 325 --slug ORG/REPO` 或 `start --task-file task.json` | 否 |
 | 通用交接 | `handoff --task 325 --agent codex --run-id run-1 --remaining 'test' [--store PATH]` | 写本地不可变记录 |
 | 完成检查 | `finish --issue 325 --pr 342 --slug ORG/REPO --docs-impact unknown` | 否 |
-| 签名验证收尾 | `finish --task TASK --verification VER --scope local --format markdown` | 否 |
+| 签名验证收尾 | `finish --task TASK --verification VER --scope local\|pull-request --format markdown` | 否 |
 | 起草 ADR | `decision --title 'Cache' --topic cache --issue 325 --owner team --rationale '...'` | 创建 proposed ADR |
 | 新建文档 | `new-doc --id DOC-CACHE-001 --title 'Cache' --kind canonical --status draft --owner team --path docs/topics/cache.md` | 创建固定格式草稿，不覆盖 |
-| 文档审计 | `audit --scope current --fail-on high`（门禁）/ `audit`（全量复核） | 否 |
+| 文档审计与审计链 | `audit --scope current --fail-on high`（门禁）/ `audit`（全量）；`audit verify/head/migrate/checkpoint-request/checkpoint-attach` | `audit`/`verify`/`head` 只读；`migrate`/`checkpoint-*` 维护审计账本 |
 | 图谱与检索 | `graph`、`search 'query'`、`search --backend semantic --model /local/model 'query'` | 只写图谱缓存 |
 
 本地或离线时，`start` 和 `finish` 可以用 `--issue-file`、`--pr-file` 替代 `--issue` / `--pr` 与 `--slug`。本地任务文件至少要有 `id`，以及 `title` 或 `body` 之一。任务 ID 可以是字符串；没有 Git 的工作区会返回 `base_sha: null`。
