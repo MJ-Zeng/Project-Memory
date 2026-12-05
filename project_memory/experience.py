@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import __version__
 from .agent_contract import output_stats
-from .bootstrap import TOOL_ROOT, sync_tooling
+from .bootstrap import TOOL_ROOT, _tooling_is_git_ignored, sync_tooling
 from .common import PMError, ensure_inside_repo, frontmatter, git_sha_optional, utc_now
 from .coordination import (ACTIVE_RUN_STATUSES, _record_verified, _verification_current,
                            iter_defects, iter_goals, iter_runs, iter_verifications)
@@ -556,8 +556,17 @@ def doctor_report(repo: Path) -> dict:
                 '修复 .project-memory/config.json 的 JSON 语法、字段类型或路径边界后重试')
     needs_tooling_init = not config_exists and not (repo / '.project-memory/tooling').exists()
     tooling_problem = None if needs_tooling_init else _tooling_problem(repo)
+    tooling_ignored = (_tooling_is_git_ignored(repo)
+                       if git_available and config_exists and not needs_tooling_init else False)
     if needs_tooling_init:
         add('tooling_version', 'warn', '运行接入命令时会安装仓库内工具副本')
+    elif tooling_ignored:
+        suffix = f'；同时{tooling_problem}' if tooling_problem else ''
+        add('tooling_version', 'warn',
+            f'.project-memory/tooling 被 Git 忽略，不会随 PR 提交{suffix}。'
+            '若本仓库由源码或已安装 CLI 运行 CI，无需写入被忽略的副本；'
+            '若 CI 依赖离线副本，请先取消忽略并提交 tooling。',
+            None)
     elif tooling_problem is None:
         add('tooling_version', 'pass', f'仓库内工具副本与当前 CLI（{__version__}）的分发文件一致')
     else:

@@ -1791,17 +1791,19 @@ def add_goal_evidence(repo: Path, goal_id: str, criterion_id: str, kind: str, re
     if not any(criterion.get('id') == criterion_id for criterion in goal.get('success_criteria', [])):
         raise PMError(f'Goal {goal_id} 没有 criterion {criterion_id}')
 
+    added = [False]
+
     def mutate(current):
         for criterion in current.get('success_criteria', []):
             if criterion.get('id') != criterion_id:
                 continue
-            _append_goal_evidence(criterion, evidence)
+            added[0] = _append_goal_evidence(criterion, evidence)
             return current
         raise PMError(f'Goal {goal_id} 没有 criterion {criterion_id}')
 
-    updated = _mutate(_goal_path(repo, goal_id), mutate)
+    updated = _mutate(_goal_path(repo, goal_id), mutate, skip_unchanged=True)
     return {'schema_version': '1.2', 'kind': 'goal_evidence_result', 'goal_id': goal_id,
-            'criterion': criterion_id, 'evidence': evidence, 'goal': updated}
+            'criterion': criterion_id, 'evidence': evidence, 'added': added[0], 'goal': updated}
 
 
 def add_confirmed_goal_evidence(repo: Path, goal_id: str, ref: str, note: str = '') -> dict:

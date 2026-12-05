@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from project_memory import __version__, cli, execution, gh
-from project_memory.bootstrap import init
+from project_memory.bootstrap import init, sync_tooling
 from project_memory.common import PMError, atomic_replace
 from project_memory.coordination import (
     add_goal_evidence,
@@ -95,18 +95,25 @@ class EvidencePortabilityAndContractsTest(unittest.TestCase):
         self.assertEqual(payload['code'], 'EPHEMERAL_EVIDENCE_PATH')
         self.assertIn('.project-memory/evidence/', payload['next_command'])
 
-        # Persistent evidence path is accepted and idempotent on repeated registration.
+        # Persistent evidence path is accepted and strictly disk-idempotent on repeat.
         portable = self.repo / '.project-memory/evidence/c1-check.log'
         portable.parent.mkdir(parents=True, exist_ok=True)
         portable.write_text('10 passed\nexit_code=0\n', encoding='utf-8')
         first = add_goal_evidence(
             self.repo, 'G-PORT', 'C1', 'test', '.project-memory/evidence/c1-check.log', exit_code=0
         )
+        goal_path = self.repo / '.project-memory/goals/G-PORT.json'
+        disk_after_first = goal_path.read_bytes()
         second = add_goal_evidence(
             self.repo, 'G-PORT', 'C1', 'test', '.project-memory/evidence/c1-check.log', exit_code=0
         )
+        self.assertTrue(first['added'])
+        self.assertFalse(second['added'])
         self.assertEqual(len(first['goal']['success_criteria'][0]['evidence']), 1)
         self.assertEqual(len(second['goal']['success_criteria'][0]['evidence']), 1)
+        self.assertEqual(first['goal']['revision'], second['goal']['revision'])
+        self.assertEqual(first['goal']['updated_at'], second['goal']['updated_at'])
+        self.assertEqual(goal_path.read_bytes(), disk_after_first)
 
     def test_reconcile_surfaces_legacy_invalid_goal_evidence_without_deleting_history(self):
         self.make_active_goal()
@@ -206,12 +213,14 @@ class EvidencePortabilityAndContractsTest(unittest.TestCase):
             result = execution.run_command(
                 self.repo, cmd, self.base, executed_by='tester', mode='local'
             )
-        self.assertEqual(patched.call_count, 1)
+        # Snapshot manifest, execution log, and receipt all persist via atomic_replace.
+        self.assertEqual(patched.call_count, 3)
         checked = execution.verify_receipt(self.repo, result['path'], expected={'commit_sha': self.base})
         self.assertTrue(checked['valid'], checked['problems'])
-        receipts_dir = self.repo / '.project-memory/receipts'
-        leftovers = [p.name for p in receipts_dir.iterdir() if '.tmp' in p.name or p.name.startswith('.pm-tmp-')]
-        self.assertEqual(leftovers, [])
+        for subdir in ('receipts', 'logs', 'snapshots'):
+            directory = self.repo / '.project-memory' / subdir
+            leftovers = [p.name for p in directory.rglob('*') if '.tmp' in p.name or p.name.startswith('.pm-tmp-')]
+            self.assertEqual(leftovers, [])
 
     def test_status_timing_hint_mentions_both_wsl2_and_linux_bubblewrap(self):
         entry = self.repo / 'docs/CURRENT_STATE.md'
@@ -269,6 +278,45 @@ class EvidencePortabilityAndContractsTest(unittest.TestCase):
         self.assertIn('Bubblewrap', arch)
         self.assertIn('record_lock', arch)
         self.assertIn('goal_invalid_evidence', arch)
+
+    def test_init_and_sync_tooling_preserve_lf_bytes_for_pm_sh(self):
+        init(self.repo, 'both')
+        targets = (
+            self.repo / '.agents/skills/project-memory/scripts/pm.sh',
+            self.repo / '.claude/skills/project-memory/scripts/pm.sh',
+            self.repo / '.project-memory/tooling/skill/project-memory/scripts/pm.sh',
+        )
+        for path in targets:
+            with self.subTest(installed=path.relative_to(self.repo).as_posix()):
+                self.assertNotIn(b'\r\n', path.read_bytes())
+
+        # Corrupt the vendored pm.sh to CRLF; sync_tooling must detect and repair it to LF.
+        vendored_sh = targets[2]
+        vendored_sh.write_bytes(vendored_sh.read_bytes().replace(b'\n', b'\r\n'))
+        self.assertIn(b'\r\n', vendored_sh.read_bytes())
+        dry = sync_tooling(self.repo, write=False)
+        self.assertIn('.project-memory/tooling/skill/project-memory/scripts/pm.sh', dry['changed'])
+        applied = sync_tooling(self.repo, write=True)
+        self.assertIn('.project-memory/tooling/skill/project-memory/scripts/pm.sh', applied['written'])
+        self.assertNotIn(b'\r\n', vendored_sh.read_bytes())
+        recheck = sync_tooling(self.repo, write=False)
+        self.assertEqual(recheck['changed'], [])
+        self.assertEqual(recheck['added'], [])
+
+    def test_doctor_and_sync_tooling_warn_when_tooling_is_git_ignored(self):
+        gitignore = self.repo / '.project-memory/.gitignore'
+        gitignore.write_text(gitignore.read_text(encoding='utf-8') + 'tooling/\n', encoding='utf-8')
+
+        sync_report = sync_tooling(self.repo, write=False)
+        self.assertTrue(sync_report['tooling_git_ignored'])
+        self.assertTrue(any('被 Git 忽略' in item for item in sync_report['manual_actions']))
+
+        report = doctor_report(self.repo)
+        check = next(item for item in report['checks'] if item['id'] == 'tooling_version')
+        self.assertEqual(check['status'], 'warn')
+        self.assertIn('被 Git 忽略', check['detail'])
+        self.assertIsNone(check['next_command'])
+        self.assertFalse(any('sync-tooling' in action for action in report['next_actions']))
 
 
 if __name__ == '__main__':

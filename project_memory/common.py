@@ -123,8 +123,11 @@ def write_new(path: Path, content: str | bytes) -> bool:
             return False
         except OSError:
             # Filesystems without hardlink support still need no-clobber semantics.
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            if isinstance(content, bytes):
+                flags |= getattr(os, 'O_BINARY', 0)
             try:
-                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                fd = os.open(path, flags)
             except FileExistsError:
                 return False
             with os.fdopen(fd, **options) as f:
@@ -162,11 +165,12 @@ def _rename_with_retry(source: str | Path, target: Path, *, overwrite: bool = Fa
             time.sleep(_REPLACE_POLL_SECONDS)
 
 
-def atomic_replace(path: Path, content: str) -> None:
+def atomic_replace(path: Path, content: str | bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    options = {'mode': 'wb'} if isinstance(content, bytes) else {'mode': 'w', 'encoding': 'utf-8'}
     name = None
     try:
-        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, prefix='.pm-tmp-', delete=False) as f:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.pm-tmp-', delete=False, **options) as f:
             name = f.name
             f.write(content)
             f.flush()

@@ -63,6 +63,8 @@ class DistributionInputsTest(unittest.TestCase):
         shim = (REPO / 'setup.py').read_text(encoding='utf-8')
         self.assertIn('raise SystemExit', shim,
                       'sdist 缺 skill/ 时必须显式失败，不能产出装不起 init 的 wheel')
+        self.assertIn('project_memory/_skill/project-memory/scripts/pm.sh', shim)
+        self.assertIn('必须使用 LF 行尾', shim)
 
     def test_manifest_ships_everything_needed_to_build_and_test_from_sdist(self):
         manifest = (REPO / 'MANIFEST.in').read_text(encoding='utf-8')

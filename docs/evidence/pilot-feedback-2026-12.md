@@ -21,6 +21,9 @@ updated_at: "2026-12-05"
 | F-130-04 | medium | `knowledge.py:_iso_date()` 在 Python 3.11+ 下接受紧凑日期 `20261108` 与周日期 `2026-W45-1`，而 `experience.py:_date_or_none()` 要求严格 `YYYY-MM-DD`，导致 `audit` 与 `status`/`doctor` 对同一份入口文档给出矛盾判断。 | **已修复（本轮）**：`project_memory/knowledge.py:_iso_date()` 统一为严格 `^\d{4}-\d{2}-\d{2}$` 校验，并补跨命令一致性回归测试。 |
 | F-130-05 | medium | `execution.py` 持久化执行收据使用固定后缀 `.json.tmp` 直接 `write_text` + `replace`，缺少 `fsync` 与 Windows 共享冲突重试；`experience.py` 的 `test-run` 提示仅提 WSL2 未覆盖 Linux Bubblewrap；`gh.py` `User-Agent` 仍硬编码 `project-memory-mvp/0.1`。 | **已修复（本轮）**：收据写入统一复用 `common.atomic_replace`；提示更新为 `WSL2/Linux Bubblewrap`；`gh.py` 改用 `project-memory/{__version__}`。 |
 | F-130-06 | medium | `docs/ARCHITECTURE.zh-CN.md` 与 `docs/OPERATIONS.zh-CN.md` 多处滞后于 `1.3.0` 实际实现（例如架构文档仍称用 OpenSSL 验证 detached signature、仅支持 WSL2、无本地记录锁、目录树缺少 20 个模块）。 | **已修复（本轮）**：同步更新架构、操作手册、Skill 工作流参考与 `CHANGELOG.md`，并保持 `last_verified_at` 人工核查口径不变、`audit --scope current` 无新增发现。 |
+| F-130-08 | high | Windows 上 `bootstrap.py` 的 `init` 与 `sync-tooling` 以文本模式写文件，将已修正的 LF `pm.sh` 再次改写为 CRLF（破坏目标仓库在 Linux/WSL `/bin/sh` 下的执行）；`setup.py` 未为 wheel/sdist 中的 `pm.sh` 固定 `0o755` 可执行位；且 `setuptools.build_meta` 会改写 `setup.py` 源码中的字面量 `\r\n`。 | **已修复（第二轮）**：`common.atomic_replace` 支持 `bytes`（`write_new` 补 `O_BINARY`），`copy_new_tree` 与 `sync_tooling` 改用原始字节复制/比对并保留 `.sh` 可执行位；`setup.py`（改用 `b'\x0d\x0a'`）与 `.github/workflows/test.yml` 在 wheel/sdist 阶段强制校验 `pm.sh` LF + `0o755`；Windows 离线安装 `init` 产出的 3 份 `pm.sh` 均已通过 WSL `/bin/sh -n` 直通验证（见 `.project-memory/evidence/G-PM-1.3-MATURITY-C1-C3-packaging-crossos.log`）。 |
+| F-130-09 | medium | `add_goal_evidence` 未传入 `skip_unchanged=True` 且未返回 `added` 标志，重复登记相同证据会无意义递增 `revision` 并改写 `updated_at`；`execution.py` 的快照清单与执行日志仍使用原始 `write_text`。 | **已修复（第二轮）**：`add_goal_evidence` 启用 `skip_unchanged=True` 并返回 `added`，实测重复登记磁盘字节完全不变；`execution.py` 全部持久化写入统一改为 `atomic_replace`（3/3 原子落盘）。 |
+| F-130-10 | medium | `doctor` 与 `sync-tooling` 未检测 `.project-memory/tooling` 是否被 `.gitignore` 忽略，在忽略场景下误报健康或推荐向被忽略目录执行 `sync-tooling --write`。 | **已修复（第二轮）**：`sync_tooling` 返回 `tooling_git_ignored` 并在 `manual_actions` 告警；`doctor` 显式标出被忽略原因且不再输出误导性 `--write` 下一步动作。 |
 | F-130-07 | external | 真实团队试点尚未执行（需真实参与者、生产信任锚与 hosted CI），本轮尚未采集真实团队反馈或形成人工裁决结论。 | **未关闭（外部阻塞）**：待外部完成 C1/C2/C4 真实试点后，按真实反馈登记缺陷与人工结论并完成 C5 闭环。 |
 
 ## 来源与采集方式
@@ -35,3 +38,4 @@ updated_at: "2026-12-05"
 ## 变更记录
 
 - 2026-12-05：记录 `1.3.0` 产品演进与模拟试点阶段发现的 6 项工程/文档缺陷修复与 1 项外部真实试点未决项。
+- 2026-12-05（第二轮，成熟度 Goal `G-PM-1.3-PRODUCT-MATURITY`）：补充并闭环 3 项工程缺陷（F-130-08/09/10），新增打包与跨平台验证日志 `.project-memory/evidence/G-PM-1.3-MATURITY-C1-C3-packaging-crossos.log` 及全量回归日志 `.project-memory/evidence/G-PM-1.3-MATURITY-C4-windows-full-pytest.log`（603 passed, 5 skipped, 118 subtests passed, exit 0）。

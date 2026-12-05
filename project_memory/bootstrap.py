@@ -1,6 +1,8 @@
 """Non-destructive repository initialization and skill installation."""
 from __future__ import annotations
+import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 from .common import (PMError, atomic_replace, ensure_inside_repo, git_sha_optional, json_text,
@@ -73,13 +75,23 @@ CURRENT_STATE_BODY = '''# 当前项目状态
 '''
 
 
+def _preserve_executable_bit(source: Path, target: Path) -> None:
+    """Keep POSIX shell helpers executable after atomic creation or replacement."""
+    if os.name == 'nt':
+        return
+    if target.suffix == '.sh' or (source.stat().st_mode & stat.S_IXUSR):
+        mode = target.stat().st_mode
+        os.chmod(target, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
 def copy_new_tree(source: Path, target: Path, files: list[str], base: Path):
     for p in sorted(source.rglob('*')):
         if not p.is_file() or '__pycache__' in p.parts or p.suffix == '.pyc':
             continue
         out = target / p.relative_to(source)
         ensure_inside_repo(base, out, '初始化工具制品')
-        if write_new(out, p.read_text(encoding='utf-8')):
+        if write_new(out, p.read_bytes()):
+            _preserve_executable_bit(p, out)
             files.append(out.relative_to(base).as_posix())
 
 
@@ -131,16 +143,18 @@ def sync_tooling(repo: Path, write: bool = False) -> dict:
             ensure_inside_repo(repo, out, '工具同步目标')
             key = out.relative_to(repo).as_posix()
             expected.add(key)
-            content = path.read_text(encoding='utf-8')
+            content = path.read_bytes()
             if not out.is_file():
                 added.append(key)
                 if write:
                     atomic_replace(out, content)
+                    _preserve_executable_bit(path, out)
                     written.append(key)
-            elif out.read_text(encoding='utf-8') != content:
+            elif out.read_bytes() != content:
                 changed.append(key)
                 if write:
                     atomic_replace(out, content)
+                    _preserve_executable_bit(path, out)
                     written.append(key)
             else:
                 unchanged += 1
@@ -151,6 +165,16 @@ def sync_tooling(repo: Path, write: bool = False) -> dict:
                 key = path.relative_to(repo).as_posix()
                 if key not in expected:
                     extra.append(key)
+    tooling_ignored = _tooling_is_git_ignored(repo)
+    manual_actions = [
+        '安装在 .agents/skills 或 .claude/skills 下的 Skill 副本没有被自动覆盖；需要人工比较并提交。',
+        'extra 中的文件未删除；确认不再使用后由人手动移除。',
+    ] if write or added or changed else []
+    if tooling_ignored:
+        manual_actions.append(
+            '.project-memory/tooling 被 Git 忽略：同步结果不会被提交，CI 如需使用离线副本需取消忽略，'
+            '或改为直接运行仓库源码/已安装 CLI。'
+        )
     return {
         'schema_version': '1.2',
         'kind': 'tooling_sync_report',
@@ -160,10 +184,8 @@ def sync_tooling(repo: Path, write: bool = False) -> dict:
         'extra': sorted(extra),
         'unchanged': unchanged,
         'written': sorted(written),
-        'manual_actions': [
-            '安装在 .agents/skills 或 .claude/skills 下的 Skill 副本没有被自动覆盖；需要人工比较并提交。',
-            'extra 中的文件未删除；确认不再使用后由人手动移除。',
-        ] if write or added or changed else [],
+        'tooling_git_ignored': tooling_ignored,
+        'manual_actions': manual_actions,
     }
 
 

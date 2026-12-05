@@ -38,6 +38,7 @@
 - 首次使用与恢复路径：恢复动作固定指向请求的绝对仓库路径并优先复用原生启动器，含空格路径与从其他目录执行已实测；不再建议 `git add .`，区分 Git 缺失和无 HEAD；`--json-errors` 同时覆盖参数错误（`INVALID_ARGUMENTS`），状态非法 `limit` 给出 `INVALID_LIMIT`；批准目标和入口核查提示消除歧义，文档与初始化生成的 CI 统一使用受信启动器或隔离加载；Git 恢复命令固定目标仓库，Skill 的 `pm.sh` 忽略宿主 `PYTHONPATH`，错误退出码与教程目录顺序已和真实行为对齐。
 - `test-run` 在收据写出后返回被验证命令的真实退出码；sdist 补齐 `.agents` Skill 镜像，解包后的镜像一致性与安装冒烟不再因漏打包失败。
 - 目标证据与跨平台收口：`goal evidence --kind test` 拒绝 `.pytest_cache/`、`.project-memory/cache/`、`__pycache__` 等临时缓存路径（`EPHEMERAL_EVIDENCE_PATH`），避免跨工作树或干净检出无法复核；`reconcile` 新增 `goal_invalid_evidence`（medium）显式暴露缺失或失效的 Goal 证据而不删除历史；Skill 辅助脚本 `pm.sh` 改用纯 POSIX 内建路径解析并在 `.gitattributes` 固定 LF 行尾，修复 Windows PowerShell 调起 Git `sh.exe` 时缺少 `dirname`/`basename` 及 CRLF 破坏 POSIX 解释器的问题；`audit` 日期解析与 `status`/`doctor` 对齐为严格 `YYYY-MM-DD`；`test-run` 模式拒绝接入 `--json-errors`（`TEST_RUN_MODE_REQUIRED` / `TEST_RUN_MODE_CONFLICT`，保持 exit 3）；执行收据持久化改用 `atomic_replace`；`status` 隔离提示同步覆盖 WSL2 与 Linux Bubblewrap；`GitHubReader` `User-Agent` 对齐当前包版本；同步更新架构与操作手册中滞后于 `1.3.0` 的描述。
+- 跨平台字节级交付与严格幂等：`init` 与 `sync-tooling` 改用原始字节复制/比对并支持 `atomic_replace` 字节写入，彻底修复 Windows `init` 把 `pm.sh` 改写为 CRLF 破坏目标仓库 POSIX 执行的问题；`setup.py` 与 `test.yml` 打包检查为 wheel/sdist 中的 `pm.sh` 固定 LF 校验与 `0o755` 可执行位；`goal evidence` 重复登记相同证据开启 `skip_unchanged=True` 并返回 `added` 布尔值，确保磁盘字节严格幂等；`execution.py` 快照清单与执行日志补齐 `atomic_replace` 原子写入；`doctor` 与 `sync-tooling` 显式检测并提示 `.project-memory/tooling` 被 `.gitignore` 忽略，避免向被忽略目录误推同步写入。
 
 ## [1.2.1] — 2026-11-10（已发布：Tag `v1.2.1`、GitHub Release 与 6 枚公开制品）
 

@@ -36,19 +36,29 @@ class bdist_wheel_with_launcher(bdist_wheel):
         with tempfile.TemporaryDirectory(dir=wheel.parent) as directory:
             replacement = Path(directory) / wheel.name
             with ZipFile(wheel) as original:
-                launchers = [entry for entry in original.infolist()
+                entries = original.infolist()
+                launchers = [entry for entry in entries
                              if entry.filename.endswith('.data/scripts/project-memory')]
                 if len(launchers) != 1:
                     raise SystemExit('wheel 必须包含一份原生 POSIX 启动器')
-                launcher = launchers[0]
-                if launcher.create_system == 3 and ((launcher.external_attr >> 16) & stat.S_IXUSR):
+                pm_helpers = [entry for entry in entries
+                              if entry.filename == 'project_memory/_skill/project-memory/scripts/pm.sh']
+                if len(pm_helpers) != 1:
+                    raise SystemExit('wheel 必须包含一份 Skill 辅助脚本 pm.sh')
+                # Use hex escapes so setuptools.build_meta cannot rewrite literal \r\n in setup.py.
+                if b'\x0d\x0a' in original.read(pm_helpers[0]):
+                    raise SystemExit('wheel 中的 pm.sh 必须使用 LF 行尾')
+                executables = [launchers[0], pm_helpers[0]]
+                if all(entry.create_system == 3 and ((entry.external_attr >> 16) & stat.S_IXUSR)
+                       for entry in executables):
                     return
                 # A Windows filesystem can't supply the POSIX executable bit.
                 # Change ZIP metadata only, so the wheel RECORD hashes stay valid.
-                launcher.create_system = 3
-                launcher.external_attr = (stat.S_IFREG | 0o755) << 16
+                for entry in executables:
+                    entry.create_system = 3
+                    entry.external_attr = (stat.S_IFREG | 0o755) << 16
                 with ZipFile(replacement, 'w') as fixed:
-                    for entry in original.infolist():
+                    for entry in entries:
                         fixed.writestr(entry, original.read(entry))
             replacement.replace(wheel)
 
@@ -60,16 +70,27 @@ class sdist_with_launcher(sdist):
             if not filename.endswith('.tar.gz'):
                 continue
             archive = Path(filename)
-            launcher_name = archive.name.removesuffix('.tar.gz') + '/bin/project-memory'
+            prefix = archive.name.removesuffix('.tar.gz')
+            exec_names = (
+                f'{prefix}/bin/project-memory',
+                f'{prefix}/skill/project-memory/scripts/pm.sh',
+                f'{prefix}/.agents/skills/project-memory/scripts/pm.sh',
+            )
             with tempfile.TemporaryDirectory(dir=archive.parent) as directory:
                 replacement = Path(directory) / archive.name
                 with tarfile.open(archive, 'r:gz') as original:
-                    launcher = original.getmember(launcher_name)
-                    if launcher.mode & stat.S_IXUSR:
+                    members = original.getmembers()
+                    targets = [original.getmember(name) for name in exec_names]
+                    for helper in targets[1:]:
+                        stream = original.extractfile(helper)
+                        if stream is None or b'\x0d\x0a' in stream.read():
+                            raise SystemExit(f'sdist 中的 {helper.name} 必须使用 LF 行尾')
+                    if all(member.mode & stat.S_IXUSR for member in targets):
                         continue
-                    launcher.mode = 0o755
+                    for member in targets:
+                        member.mode = 0o755
                     with tarfile.open(replacement, 'w:gz') as fixed:
-                        for entry in original.getmembers():
+                        for entry in members:
                             stream = original.extractfile(entry) if entry.isfile() else None
                             fixed.addfile(entry, stream)
                 replacement.replace(archive)

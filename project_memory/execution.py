@@ -332,7 +332,7 @@ def create_snapshot(repo: Path, commit_sha: str) -> dict:
         'snapshot_sha256': digest, 'file_count': len(files),
         'files': files, 'created_at': _now(),
     }
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+    atomic_replace(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2))
     return manifest
 
 
@@ -973,7 +973,7 @@ def run_command(repo: Path, command, commit_sha: str | None = None, *,
     body = (f'$ {command_text}\n[cwd={cwd_label}]\n'
             f'--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}\n'
             f'[exit_code={exit_code}]\n')
-    log_path.write_text(body, encoding='utf-8')
+    atomic_replace(log_path, body)
     log_rel = log_path.relative_to(repo).as_posix()
     if mode == 'trusted':
         backend = linux_exec if native_linux else trusted_exec
