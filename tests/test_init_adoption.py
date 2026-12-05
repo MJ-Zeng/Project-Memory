@@ -12,7 +12,7 @@ from project_memory.common import frontmatter, json_text, write_new
 
 class InitAdoptionTest(unittest.TestCase):
     def setUp(self):
-        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.config = self.repo / '.project-memory/config.json'
 
     def invoke(self, *options):
@@ -155,7 +155,7 @@ class InitAdoptionTest(unittest.TestCase):
         other_config = json_text({'doc_roots': ['handbook'], 'init_profile': 'overlay'})
 
         def create_competing_config(path, content):
-            if path == self.config:
+            if path.resolve() == self.config.resolve():
                 self.assertTrue(write_new(path, other_config))
                 return False
             return write_new(path, content)
