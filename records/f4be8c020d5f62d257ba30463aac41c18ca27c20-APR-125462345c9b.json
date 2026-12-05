@@ -1,0 +1,25 @@
+{
+  "approval_id": "APR-125462345c9b",
+  "approver": "2427474674@qq.com",
+  "at": "2026-12-05T14:20:42+00:00",
+  "authority": {
+    "algorithm": "rsa-sha256",
+    "anchor_id": "ANCHOR-PROD-20261108",
+    "issuer": "2427474674@qq.com",
+    "signature_b64": "GO06b81PVhgY6FoGMeeDVFGzLhoTbwnL0jcCLVeQtZ/XeVHUDrv0NQRf2ZxSSirHLnNRlL7l24DM2aNDe3EM3htVEO9I2jIN+xT2MQhWefbDd8TKyGBeVM48OX9uDCR8CgEfhCcIVNFxqkIa8cSlCdu91s7apxdThk1OflZ3AzFIf1hyNuP+ifYPzZgzJnplBt3RiYiW13OiPG7vOrFsLtDTjvZJWaW1S5bifPEdzAJeUVvY930i3e4h7XvCiQfwwHS+jaLAaQ31vDg4TF+1qOpeohEWEm7Qx5stF0S+zO+lhBO/HybBp0UM/VGj9QLL7ScUnKkQHs92t+FDBwa8QQ==",
+    "signed_payload_sha256": "e366f0c378f4642a446296cb5d4ea49294f691a9813ba28d1bf06b6752763751",
+    "status": "signed"
+  },
+  "commit_sha": "f4be8c020d5f62d257ba30463aac41c18ca27c20",
+  "decision": "approve",
+  "kind": "approval_event",
+  "repository": {
+    "id": "6d372b4c9fc56b2a479d8671044a834e285caedb14aaf49d030beaa33dc9e8f6",
+    "remote": "github.com/MJ-Zeng/Project-Memory"
+  },
+  "schema_version": "1.0",
+  "scope": {
+    "kind": "commit"
+  },
+  "statement": "所有者于 2026-12-05 会话要求按代码结果确定能力并同步更新 README 等文件，且此前已授权按路径 A 与代理签名推进。Agent 据此在 PR tests/audit 通过后用仓库外审批锚 ANCHOR-PROD-20261108 代签本记录，不冒充 GitHub 原生人工审查。批准范围限于 docs/post-v1.3.0-alignment -> dev/v1.0 提交 f4be8c020d5f62d257ba30463aac41c18ca27c20 ：按当前源码与 v1.3.0 公开 Release 事实同步 README.md、CHANGELOG.md、docs/{CURRENT_STATE,OPERATIONS,ARCHITECTURE,TUTORIAL}、SKILL.md(+镜像) 与仓内 Goal 阶段证据，不改实现代码、不标 Goal achieved、不动历史 tag 与制品。"
+}
