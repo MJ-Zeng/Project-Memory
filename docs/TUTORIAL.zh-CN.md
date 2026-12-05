@@ -4,7 +4,7 @@ kind: "canonical"
 title: "教程与工作流"
 status: "current"
 owner: "MJ-Zeng"
-updated_at: "2026-11-28"
+updated_at: "2026-12-05"
 last_verified_at: "2026-11-08"
 ---
 
@@ -414,17 +414,21 @@ project-memory search \
 |---|---|
 | `status` | 一屏汇总当前状态、阻塞、下一步与验证耗时（只读） |
 | `doctor` | 检查安装、配置、入口文档和仓库内工具副本，给出恢复动作（只读） |
-| `test-run` | 在不可变提交快照中执行命令并生成执行收据 |
+| `test-run` | 在不可变提交快照中执行命令并生成执行收据（Windows WSL2 / Linux Bubblewrap / `--allow-local-untrusted`） |
 | `timing report` | 统计执行收据中的改动到验证耗时（只读） |
 | `verify` | 独立验证记录；验证者不能是被验证的执行 |
+| `verification` | 复核预检、探测、审阅摘要、跨工作区包移交与复核签名回传 |
+| `execution-attestation` | 为既有隔离执行收据请求与附加仓库外来源签名 |
+| `receipt` | 跨检出目录导出并校验导入执行收据包 |
 | `goal` | 目标记忆：成功标准、证据与状态转换 |
 | `run` | Agent 执行记忆：启动、检查点、恢复、结束 |
 | `defect` | 缺陷记录与修复状态 |
 | `approval` | 签名审批事件：请求、外部签名、附加与验签 |
 | `evidence` | 签名证据清单：请求、外部签名、附加与验签 |
+| `audit verify/head/migrate/checkpoint-*` | 重算并校验执行审计哈希链与 `achieved` 检查点签名 |
 | `reconcile` | 对账 Goal、执行、验证、缺陷、ADR 与当前文档 |
 | `sync-tooling` | 刷新仓库内 vendored 工具；默认只预览，`--write` 才写 |
-| `mcp` | 启动只读 MCP stdio 服务：状态、词法检索、验证耗时 |
+| `mcp` | 启动只读 MCP stdio 服务：`project_status`、`project_search`、`verification_timing` |
 
 本地 `verify` 输出 `MANUAL_REVIEW_REQUIRED` 时返回 2。授权复核者确认覆盖后，可用 `verification request` 导出待签文件，再通过 `verification attach` 导入外部签名。`VERIFIED` 与可信的 `achieved` 仍需受保护信任锚。详见[覆盖复核签名](OPERATIONS.zh-CN.md#覆盖复核签名)。
 
@@ -730,12 +734,12 @@ audit --scope current --fail-on high
 分发已正式发布：Tag、GitHub Release、公开制品与构建来源证明、双平台 CI 必需检查、签名审批门禁都已就位。当前发布基线与逐条事实只写在 [CURRENT_STATE.md](CURRENT_STATE.md)，本文不复述版本号。下面是仍然成立的缺口，对外表述时不要越过它们：
 
 - [ ] 选择 LICENSE。当前分发仍没有许可证文件。
-- [ ] 补测 Python 3.11。现有测试证据覆盖 3.12（本机与 CI）。
-- [ ] 断电与崩溃恢复没有实测证据；写入的 no-clobber 语义有测试，掉电没有。
+- [ ] 补测 Python 3.11 与 macOS。现有实测覆盖 Python 3.12（hosted CI Windows/Ubuntu）与 Python 3.14.4（WSL Ubuntu Linux + Bubblewrap）；`3.11` 与 macOS 实跑尚未验证，且 macOS 当前无 `--trusted` 原生隔离后端。
+- [ ] 断电与崩溃恢复没有实测证据；写入的原子替换/no-clobber 语义有测试，掉电没有。
 - [ ] 语义检索没有在真实模型上验证；默认只保证词法检索。
 - [ ] JSON Schema 只作为契约文档被解析，没有对生成记录做实例校验。
 - [ ] 批准是否来自独立真人不由工具证明：`approved_by` 是邮箱声明（`claimed_unverified`）；签名审批证明锚持有者认可该提交，不证明人的独立性。
-- [ ] 跨模型接续实验没有完成；真实实验只验证过同一模型的独立会话。
+- [ ] 跨模型接续实验与真实外部团队完整试点尚未完成；真实实验只验证过同一模型的独立会话及沙箱模拟试点。
 
 ---
 
