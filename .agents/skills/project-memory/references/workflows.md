@@ -87,7 +87,7 @@ project-memory --json-errors status --repo /missing
 project-memory mcp --repo .
 ```
 
-`status` 从 canonical 记录派生一屏阻塞与下一步；blocked Goal 同时进入 `blocked_goals`、Markdown「阻塞与风险」和可执行的 `goal show` 恢复动作。`doctor` 检查 Git、配置、工具副本、pytest、入口和 current 审计。两者都不写记录。`status` 的退出码 0 只表示报告生成成功，不表示无阻塞；门禁仍使用 `audit --fail-on high` 等明确命令。`doctor` 同理，失败项要看 JSON 的 `status` 与 `checks`。恢复命令会按已安装启动器、仓库内离线副本或分发目录入口生成；没有启动器时使用当前解释器的绝对路径与 `-I -P` 隔离加载，不依赖裸 `python` 或 `PYTHONPATH`。工具修复明确区分预览与 `--write`；从 vendored CLI 自我同步会改为提示切换新分发目录，而不是给出一条必然失败的命令。
+`status` 从 canonical 记录派生一屏阻塞与下一步；blocked Goal 同时进入 `blocked_goals`、Markdown「阻塞与风险」和可执行的 `goal show` 恢复动作。`doctor` 检查 Git、配置、工具副本、pytest、入口、current 审计、Skill 副本一致性（`.agents` / `.claude` 只读检测、不覆盖定制）、平台隔离后端（WSL2 / Bubblewrap / macOS）与三角色信任锚状态，并在无根目录 `AGENTS.md` / `CLAUDE.md` 时引导参考 `.project-memory/templates/AGENTS.snippet.md` 及可直接复制的只读 MCP 客户端配置。两者都不写记录。`status` 的退出码 0 只表示报告生成成功，不表示无阻塞；门禁仍使用 `audit --fail-on high` 等明确命令。`doctor` 同理，失败项要看 JSON 的 `status` 与 `checks`。恢复命令会按已安装启动器、仓库内离线副本或分发目录入口生成；没有启动器时使用当前解释器的绝对路径与 `-I -P` 隔离加载，不依赖裸 `python` 或 `PYTHONPATH`。工具修复明确区分预览与 `--write`；从 vendored CLI 自我同步会改为提示切换新分发目录，而不是给出一条必然失败的命令。
 
 根选项 `--response-profile compact` 只影响 JSON，截断时增加 `_compact`；`--json-errors` 把 `PMError`、参数错误和 `test-run` 模式拒绝（`TEST_RUN_MODE_REQUIRED` / `TEST_RUN_MODE_CONFLICT`，退出码仍为 3）的 `code`、`message`、`next_command`、`details` 写到 stderr，stdout 不混入错误。参数错误使用 `INVALID_ARGUMENTS`，退出码仍为 2；不加该选项时保留中文用法提示。非法状态 `limit` 使用 `INVALID_LIMIT`，临时缓存目录登记为 Goal 测试证据使用 `EPHEMERAL_EVIDENCE_PATH`，恢复命令会给出允许的范围或持久化路径示例。
 

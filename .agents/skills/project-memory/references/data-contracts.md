@@ -314,7 +314,7 @@ CLI 的 `verify --evidence-level` 接受 `agent_claimed` 与 `locally_observed`�
 
 `status --format json` 返回 `schema_version: "1.0"`、`kind: "project_status_report"`。主要字段：`overall`（`needs_attention` / `no_blocking_signals`）、`summary`、`entry`、`goals`、`active_runs`、`defects`、`audit`、`verification_efficiency`、`next_actions`、`evidence`、`metrics`、`caveat`。列表受 `--limit`（1–20）限制；汇总计数和下一步基于完整派生数据，不因展示截断而改变。若阻塞目标占满 `goals`，Markdown 必须提示仍有活跃或待执行目标，不能误报“没有正在推进”。`metrics.context_budget` 是字符数与 `characters / 4` 向上取整的 token 估算，不是模型分词结果。
 
-`doctor --format json` 返回 `schema_version: "1.0"`、`kind: "setup_doctor_report"`、`status`（`pass` / `warn` / `fail`）、`checks`、`next_actions`、`duration_seconds`、`caveat`。每个 check 有 `id`、`status`、`detail`、`next_command`。这两个视图都是只读派生报告，不是新的权威存储；退出码 0 只表示报告生成成功。
+`doctor --format json` 返回 `schema_version: "1.0"`、`kind: "setup_doctor_report"`、`status`（`pass` / `warn` / `fail`）、`checks`、`next_actions`、`onboarding`、`duration_seconds`、`caveat`。每个 check 有 `id`、`status`（其中单项可为 `pass` / `info` / `warn` / `fail`；`skill_install`、`trusted_isolation`、`trust_anchors` 默认不因可选能力未启用而升高整份报告的 `warn`）、`detail`、`next_command`；`onboarding` 提供 `skills`、`anchors`、`agents_guide`、`mcp_server`（含即贴即用的只读 `config_json`）与 `quick_commands`。`init` 返回 `init_report`（`schema_version: "1.1"`）亦包含 `.project-memory/templates/AGENTS.snippet.md` 与 `mcp-config.json` 路径及 `onboarding` 引导块。这两个视图都是只读派生报告，不是新的权威存储；退出码 0 只表示报告生成成功。
 
 根选项 `--response-profile compact` 在发生截断时加入 `_compact`：`schema_version`、`lossy: true`、`lists_truncated`、`strings_truncated`、`items_removed`、`policy`。默认普通列表最多 8 项、字符串最多 800 字符；`next_actions`、`blockers`、`warnings`、`manual_actions` 至少保留 20 项。`caveat` 是字符串，不适用列表保护。消费方必须显式处理有损结果。
 

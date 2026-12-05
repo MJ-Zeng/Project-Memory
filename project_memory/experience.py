@@ -13,10 +13,10 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__
+from . import __version__, authority, linux_exec, trusted_exec
 from .agent_contract import output_stats
-from .bootstrap import TOOL_ROOT, _tooling_is_git_ignored, sync_tooling
-from .common import PMError, ensure_inside_repo, frontmatter, git_sha_optional, utc_now
+from .bootstrap import SKILL_SOURCE, TOOL_ROOT, _tooling_is_git_ignored, sync_tooling
+from .common import PMError, ensure_inside_repo, frontmatter, git_sha_optional, json_text, utc_now
 from .coordination import (ACTIVE_RUN_STATUSES, _record_verified, _verification_current,
                            iter_defects, iter_goals, iter_runs, iter_verifications)
 from .knowledge import audit, load_config
@@ -94,9 +94,10 @@ def _distribution_cli(root: Path, *args: str) -> str:
     return _isolated_cli(root, *args)
 
 
-def _cli_command(repo: Path, *args: str) -> str:
+def _runtime_root_for_cli(repo: Path) -> Path | None:
+    """Return an offline Python root when native `project-memory` is unavailable."""
     if shutil.which('project-memory'):
-        return _command(['project-memory', *args])
+        return None
     vendored = repo / '.project-memory/tooling'
     try:
         # A published release and a development checkout can share the same version.
@@ -105,10 +106,186 @@ def _cli_command(repo: Path, *args: str) -> str:
             relative = Path('project_memory') / name
             copy = ensure_inside_repo(repo, vendored / relative, '仓库内工具副本')
             if copy.read_text(encoding='utf-8') != (TOOL_ROOT / relative).read_text(encoding='utf-8'):
-                return _distribution_cli(TOOL_ROOT, *args)
+                return TOOL_ROOT
     except (OSError, UnicodeError, PMError):
+        return TOOL_ROOT
+    return vendored
+
+
+def _cli_command(repo: Path, *args: str) -> str:
+    root = _runtime_root_for_cli(repo)
+    if root is None:
+        return _command(['project-memory', *args])
+    if root == TOOL_ROOT:
         return _distribution_cli(TOOL_ROOT, *args)
-    return _isolated_cli(vendored, *args)
+    return _isolated_cli(root, *args)
+
+
+def _mcp_server_entry(repo: Path) -> dict:
+    target = str(repo.resolve())
+    root = _runtime_root_for_cli(repo)
+    if root is None:
+        command = 'project-memory'
+        args = ['mcp', '--repo', target]
+    else:
+        code = ('import sys;sys.path.insert(0,sys.argv[1]);from project_memory.cli import main;'
+                'raise SystemExit(main(sys.argv[2:]))')
+        command = sys.executable
+        args = ['-I', '-P', '-c', code, str(root.resolve()), 'mcp', '--repo', target]
+    return {
+        'command': command,
+        'args': args,
+        'tools': ['project_status', 'project_search', 'verification_timing'],
+        'config_json': {'mcpServers': {'project-memory': {'command': command, 'args': args}}},
+    }
+
+
+def _skill_install_check(repo: Path) -> tuple[dict, dict]:
+    targets = (('agents', '.agents/skills/project-memory'),
+               ('claude', '.claude/skills/project-memory'))
+    installed: list[str] = []
+    synced: list[str] = []
+    drifted: list[dict] = []
+    summary = {label: 'missing' for label, _ in targets}
+    if not SKILL_SOURCE.is_dir():
+        return ({'id': 'skill_install', 'status': 'info',
+                 'detail': f'当前运行源缺少内置 Skill 资源目录（{SKILL_SOURCE}），跳过已安装副本比对',
+                 'next_command': None}, summary)
+    canonical = {
+        p.relative_to(SKILL_SOURCE).as_posix(): p.read_bytes()
+        for p in sorted(SKILL_SOURCE.rglob('*'))
+        if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc'
+    }
+    for label, rel in targets:
+        try:
+            target = ensure_inside_repo(repo, repo / rel, 'Skill 安装目录')
+        except PMError as exc:
+            summary[label] = 'invalid'
+            drifted.append({'label': label, 'rel': rel, 'sample': str(exc)})
+            installed.append(label)
+            continue
+        if not target.is_dir():
+            continue
+        installed.append(label)
+        missing = []
+        changed = []
+        for sub, content in canonical.items():
+            candidate = target / sub
+            if not candidate.is_file():
+                missing.append(sub)
+            elif candidate.read_bytes() != content:
+                changed.append(sub)
+        if missing or changed:
+            summary[label] = 'drifted'
+            sample = (changed or missing)[0]
+            drifted.append({'label': label, 'rel': rel,
+                            'missing': len(missing), 'changed': len(changed), 'sample': sample})
+        else:
+            summary[label] = 'synced'
+            synced.append(label)
+    if not installed:
+        return ({'id': 'skill_install', 'status': 'info',
+                 'detail': '未安装仓库级 Skill（.agents / .claude）；Codex/Cursor/Antigravity 用 agents，Claude Code 用 claude，按需运行 init --install both',
+                 'next_command': None}, summary)
+    if drifted:
+        parts = [f'{item["rel"]}（差异如 {item["sample"]}）' for item in drifted]
+        return ({'id': 'skill_install', 'status': 'warn',
+                 'detail': f'已安装 Skill 与当前 CLI（{__version__}）存在差异：{"、".join(parts)}；'
+                           'init / sync-tooling 不会自动覆盖用户定制的 Skill，请人工对比更新',
+                 'next_command': None}, summary)
+    hint = '' if len(installed) == 2 else '；如需同时兼容另一种客户端可补 init --install both'
+    return ({'id': 'skill_install', 'status': 'pass',
+             'detail': f'已安装 Skill（{"、".join(synced)}）并与当前 CLI（{__version__}）一致{hint}',
+             'next_command': None}, summary)
+
+
+def _trusted_isolation_check() -> dict:
+    if sys.platform == 'darwin':
+        return {'id': 'trusted_isolation', 'status': 'info',
+                'detail': 'macOS 无原生隔离后端；test-run --trusted 会 fail closed，请使用 --allow-local-untrusted 或在 Linux/WSL2 运行',
+                'next_command': None}
+    if sys.platform == 'linux' and not trusted_exec._native_wsl_distro():
+        if os.environ.get(linux_exec.DISABLE_ENV, '').strip() == '1':
+            return {'id': 'trusted_isolation', 'status': 'info',
+                    'detail': f'已通过 {linux_exec.DISABLE_ENV}=1 禁用 Linux Bubblewrap 隔离；日常无隔离运行用 --allow-local-untrusted',
+                    'next_command': None}
+        if any(Path(path).is_file() for path in ('/usr/bin/bwrap', '/bin/bwrap')):
+            return {'id': 'trusted_isolation', 'status': 'pass',
+                    'detail': '检测到 Linux Bubblewrap（bwrap）；可执行 verification preflight --role executor 验证 namespace 权限',
+                    'next_command': None}
+        return {'id': 'trusted_isolation', 'status': 'info',
+                'detail': '未检测到 /usr/bin/bwrap；安装 bubblewrap 后可用 test-run --trusted，日常开发可用 --allow-local-untrusted',
+                'next_command': None}
+    if os.environ.get(trusted_exec.DISABLE_ENV, '').strip() == '1':
+        return {'id': 'trusted_isolation', 'status': 'info',
+                'detail': f'已通过 {trusted_exec.DISABLE_ENV}=1 禁用 WSL2 隔离；日常无隔离运行用 --allow-local-untrusted',
+                'next_command': None}
+    wsl_cfg = os.environ.get(trusted_exec.WSL_EXE_ENV, '').strip()
+    wsl_bin = wsl_cfg or shutil.which('wsl.exe')
+    if wsl_bin:
+        return {'id': 'trusted_isolation', 'status': 'pass',
+                'detail': f'检测到 WSL 入口（{wsl_bin}）；可执行 verification preflight --role executor 验证 WSL2 namespace 权限',
+                'next_command': None}
+    return {'id': 'trusted_isolation', 'status': 'info',
+            'detail': '未检测到 wsl.exe；启用 WSL2 后可用 test-run --trusted，日常开发可用 --allow-local-untrusted',
+            'next_command': None}
+
+
+def _trust_anchors_check(repo: Path) -> tuple[dict, dict]:
+    reviewer, reviewer_reason = authority.load_anchor(repo, json_env=authority.TRUST_ANCHOR_JSON_ENV)
+    approval, approval_reason = authority.load_anchor(
+        repo, authority.APPROVAL_ANCHOR_ENV, json_env=authority.APPROVAL_ANCHOR_JSON_ENV)
+    separate_exec = authority.separate_execution_anchor_configured()
+    if separate_exec:
+        exec_anchor, exec_reason = authority.load_execution_anchor(repo)
+    else:
+        exec_anchor, exec_reason = (None, '未单独配置（默认复用复核锚）')
+    roles = {
+        'reviewer': {'trusted': reviewer is not None,
+                     'anchor_id': reviewer['anchor_id'] if reviewer else None,
+                     'reason': reviewer_reason},
+        'execution_signer': {'trusted': exec_anchor is not None,
+                             'anchor_id': exec_anchor['anchor_id'] if exec_anchor else None,
+                             'reason': exec_reason},
+        'approval': {'trusted': approval is not None,
+                     'anchor_id': approval['anchor_id'] if approval else None,
+                     'reason': approval_reason},
+    }
+    trusted_names = [name for name, info in roles.items() if info['trusted']]
+    if trusted_names:
+        summary = '；'.join(
+            f'{name}={"就绪(" + info["anchor_id"] + ")" if info["trusted"] else info["reason"]}'
+            for name, info in roles.items()
+        )
+        return ({'id': 'trust_anchors', 'status': 'pass', 'detail': summary, 'next_command': None},
+                roles)
+    summary = '；'.join(f'{name}={info["reason"]}' for name, info in roles.items())
+    return ({'id': 'trust_anchors', 'status': 'info',
+             'detail': f'{summary}（日常上下文/交接/审计无需信任锚；启用三角色签名复核或审批门禁时在仓库外配置）',
+             'next_command': None}, roles)
+
+
+def _agents_guide_state(repo: Path) -> dict:
+    files = []
+    mentions_tool = False
+    for name in ('AGENTS.md', 'CLAUDE.md'):
+        candidate = repo / name
+        if not candidate.is_file():
+            continue
+        files.append(name)
+        try:
+            if 'project-memory' in candidate.read_text(encoding='utf-8', errors='replace'):
+                mentions_tool = True
+        except OSError:
+            pass
+    return {
+        'files': files,
+        'mentions_project_memory': mentions_tool,
+        'snippet_template': '.project-memory/templates/AGENTS.snippet.md'
+        if (repo / '.project-memory/templates/AGENTS.snippet.md').is_file() else None,
+        'mcp_template': '.project-memory/templates/mcp-config.json'
+        if (repo / '.project-memory/templates/mcp-config.json').is_file() else None,
+    }
 
 
 def _init_command(repo: Path) -> str:
@@ -607,16 +784,34 @@ def doctor_report(repo: Path) -> dict:
         except PMError as exc:
             add('knowledge_audit', 'fail', str(exc),
                 _cli_command(repo, 'audit', '--repo', target, '--scope', 'current'))
+    skill_check, skill_summary = _skill_install_check(repo)
+    checks.append(skill_check)
+    checks.append(_trusted_isolation_check())
+    anchor_check, anchor_roles = _trust_anchors_check(repo)
+    checks.append(anchor_check)
     status = 'fail' if any(c['status'] == 'fail' for c in checks) else (
         'warn' if any(c['status'] == 'warn' for c in checks) else 'pass')
     next_actions = []
     for check in checks:
         if check['status'] != 'pass' and check['next_command'] and check['next_command'] not in next_actions:
             next_actions.append(check['next_command'])
+    mcp_entry = _mcp_server_entry(repo)
+    agents_guide = _agents_guide_state(repo)
     return {
         'schema_version': DOCTOR_SCHEMA, 'kind': DOCTOR_KIND,
         'generated_at': utc_now(), 'status': status, 'checks': checks,
         'next_actions': next_actions or [_cli_command(repo, 'status', '--repo', target)],
+        'onboarding': {
+            'skills': skill_summary,
+            'anchors': anchor_roles,
+            'agents_guide': agents_guide,
+            'mcp_server': mcp_entry,
+            'quick_commands': {
+                'status': _cli_command(repo, 'status', '--repo', target),
+                'audit': _cli_command(repo, 'audit', '--repo', target, '--scope', 'current', '--fail-on', 'high'),
+                'preflight_executor': _cli_command(repo, 'verification', 'preflight', '--repo', target, '--role', 'executor'),
+            },
+        },
         'duration_seconds': round(time.perf_counter() - started, 6),
         'caveat': 'doctor 只检查本机配置、入口和工具副本，不执行测试，不证明项目正确或审批有效。',
     }
@@ -629,5 +824,20 @@ def doctor_markdown(report: dict) -> str:
         lines.append(f'| {_cell(check["id"])} | {check["status"]} | {_cell(check["detail"])} |')
     lines.extend(['', '## 下一步'])
     lines.extend(f'{index}. {_cell(action)}' for index, action in enumerate(report['next_actions'], 1))
+    onboarding = report.get('onboarding') if isinstance(report.get('onboarding'), dict) else None
+    if onboarding:
+        guide = onboarding.get('agents_guide') or {}
+        mcp = onboarding.get('mcp_server') or {}
+        lines.extend(['', '## 团队与 Agent 接入引导'])
+        if guide.get('files'):
+            note = '已引用 `project-memory`' if guide.get('mentions_project_memory') else '尚未引用 `project-memory`'
+            lines.append(f'- Agent 指南：{", ".join(guide["files"])}（{note}）')
+        elif guide.get('snippet_template'):
+            lines.append(f'- Agent 指南：未检测到根目录 `AGENTS.md` / `CLAUDE.md`，可参考 `{guide["snippet_template"]}` 并入项目')
+        else:
+            lines.append('- Agent 指南：未检测到根目录 `AGENTS.md` / `CLAUDE.md`；运行 `init` 后会生成协作片段模板')
+        if mcp.get('config_json'):
+            lines.extend(['- 只读 MCP 客户端配置（仅 `project_status`、`project_search`、`verification_timing`）：',
+                          '```json', json_text(mcp['config_json']).rstrip(), '```'])
     lines.extend(['', report['caveat'], ''])
     return '\n'.join(lines)

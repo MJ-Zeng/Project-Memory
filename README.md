@@ -41,7 +41,7 @@ project-memory audit --repo pm-demo --scope current --fail-on high
 project-memory search --repo pm-demo '项目 状态' --top-k 3
 ```
 
-打开 `pm-demo/docs/CURRENT_STATE.md` 阅读生成的项目入口。用 `project-memory --help` 确认当前 CLI 的命令。支持 `status` 和 `doctor` 的版本可以在 `pm-demo` 目录执行 `project-memory status` 看阻塞与下一步，或执行 `project-memory doctor` 排查接入异常。接入已有文档的仓库时先确认规范文档目录，再采用 [overlay 接入流程](docs/TUTORIAL.zh-CN.md#22-两种接入命令)。第二个 Agent 可以用任务 ID 获取 [接手包](docs/TUTORIAL.zh-CN.md#63-多个-agent-怎么协作)。
+打开 `pm-demo/docs/CURRENT_STATE.md` 阅读生成的项目入口，也可参考 `.project-memory/templates/AGENTS.snippet.md` 与 `.project-memory/templates/mcp-config.json` 将团队协作约定并入 `AGENTS.md` / `CLAUDE.md` 与 MCP 客户端。用 `project-memory --help` 确认当前 CLI 的命令。支持 `status` 和 `doctor` 的版本可以在 `pm-demo` 目录执行 `project-memory status` 看阻塞与下一步，或执行 `project-memory doctor` 一次查看 Skill 安装一致性、隔离后端、三角色信任锚与可直接粘贴的只读 MCP 配置。接入已有文档的仓库时先确认规范文档目录，再采用 [overlay 接入流程](docs/TUTORIAL.zh-CN.md#22-两种接入命令)。第二个 Agent 可以用任务 ID 获取 [接手包](docs/TUTORIAL.zh-CN.md#63-多个-agent-怎么协作)。
 
 wheel 安装与 editable 安装都可以，Skill 资源都随产物一起走：
 
@@ -457,6 +457,7 @@ python3 -m pip install -e '.[semantic]'
 - [架构决策索引](docs/decisions/README.md)：8 篇 ADR 的标题、状态和各自决定了什么。
 - [验证记录](docs/TEST_REPORT.md)：2026-10-25 v0.3 阶段跑过的测试与未验证项，属于历史证据，不代表当前版本的结论。
 - [Skill 说明](skill/project-memory/SKILL.md) 与 `skill/project-memory/references/`：Agent 执行时读的规则和字段契约。
+- [许可证（MIT License）](LICENSE)：开源许可条款，随 `wheel` 与 `sdist` 一起分发。
 
 `docs/` 下的规范文档在 frontmatter 里显式声明 `status`，当前文档还带 `last_verified_at`（核对结论的日期，与只记编辑的 `updated_at` 分开）；这批日期在 2026-11-08 补齐，`audit --scope current` 用它判断新鲜度。历史与证据文档不追求把这个字段清零。
 

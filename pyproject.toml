@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "project-memory-skill"
 dynamic = ["version"]
 description = "面向 GitHub 多 Agent 协作的项目记忆命令行工具与 Agent Skill"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = []
 

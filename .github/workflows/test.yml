@@ -92,12 +92,18 @@ jobs:
           target = 'project_memory/_skill/project-memory/SKILL.md'
           if target not in names:
               raise SystemExit(f'wheel 缺少 {target}；pip 安装后 init 会失败')
+          if not any(n.endswith('.dist-info/LICENSE') or n.endswith('.dist-info/licenses/LICENSE')
+                     for n in names):
+              raise SystemExit('wheel 缺少 LICENSE 许可文件')
           with tarfile.open(glob.glob('dist/*.tar.gz')[0], 'r:gz') as source:
               launchers = [entry for entry in source.getmembers()
                            if entry.name.endswith('/bin/project-memory')]
               sdist_helpers = [entry for entry in source.getmembers()
                                if entry.name.endswith('/scripts/pm.sh')]
               sdist_crlf = any(b'\r\n' in source.extractfile(entry).read() for entry in sdist_helpers)
+              sdist_names = source.getnames()
+          if not any(n.endswith('/LICENSE') and n.count('/') == 1 for n in sdist_names):
+              raise SystemExit('sdist 缺少根目录 LICENSE 许可文件')
           if len(launchers) != 1 or not (launchers[0].mode & 0o100):
               raise SystemExit('sdist 缺少可执行的 POSIX 启动器')
           if len(sdist_helpers) != 2 or any(not (entry.mode & 0o100) for entry in sdist_helpers) or sdist_crlf:

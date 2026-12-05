@@ -68,11 +68,16 @@ class DistributionInputsTest(unittest.TestCase):
 
     def test_manifest_ships_everything_needed_to_build_and_test_from_sdist(self):
         manifest = (REPO / 'MANIFEST.in').read_text(encoding='utf-8')
-        for entry in ('recursive-include skill *', 'recursive-include tests *.py',
+        for entry in ('LICENSE', 'recursive-include skill *', 'recursive-include tests *.py',
                       'recursive-include fixtures', 'recursive-include examples',
                       'recursive-include .github *', 'recursive-include .agents *',
                       'recursive-include bin *', 'setup.py'):
             self.assertIn(entry, manifest, f'sdist 缺少 {entry}，从 sdist 构建或跑测试会失败')
+        license_file = REPO / 'LICENSE'
+        self.assertTrue(license_file.is_file(), '仓库根目录缺少 LICENSE 文件')
+        self.assertIn('MIT License', license_file.read_text(encoding='utf-8'))
+        pyproject = (REPO / 'pyproject.toml').read_text(encoding='utf-8')
+        self.assertIn('LICENSE', pyproject)
 
 
 if __name__ == '__main__':
