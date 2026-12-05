@@ -4,7 +4,7 @@ kind: "canonical"
 title: "教程与工作流"
 status: "current"
 owner: "MJ-Zeng"
-updated_at: "2026-11-11"
+updated_at: "2026-11-28"
 last_verified_at: "2026-11-08"
 ---
 
@@ -53,25 +53,27 @@ Windows 上如果 `python3` 没有输出，通常是 Store 别名或 PATH 问题
 
 ### 1.2 初始化
 
-先选一个入口，两种都行，但**不要混用**：
+先选一个入口，两者都用同一个原生启动器：
 
-- **已经 pip 安装本项目**（按 [README](../README.md) 装了 Release 的 wheel）：用 `project-memory` 启动器，在任意目录执行都可以。
-- **没有 pip 安装**：在克隆下来的分发目录里用 `python3 -m project_memory`（取得分发目录的命令见 [README 快速开始](../README.md#快速开始)，克隆出来的目录名是 `Project-Memory`）；进到目标仓库后改用 `PYTHONPATH=.project-memory/tooling` 形式，走仓库内那份离线副本。
+- **已经 pip 安装本项目**（按 [README](../README.md) 装了 Release 的 wheel）：直接用 `project-memory`，在任意目录执行都可以。
+- **没有 pip 安装**：按 [README 快速开始](../README.md#快速开始)，把分发目录的原生 `bin/` 加入 `PATH`，并用 `PROJECT_MEMORY_PYTHON` 指定可用的 Python 3.11+ 解释器。进入目标仓库后继续用这个启动器；初始化复制的离线 CLI 用于恢复，不需要用户手动配置 `PYTHONPATH`。
 
 ```bash
-# 已安装：任意目录
-project-memory init --repo "$DEMO" --install both
+# 未安装：先进入克隆目录，只影响当前终端
+cd /path/to/Project-Memory
+python3 --version
+export PROJECT_MEMORY_PYTHON="$(python3 -c 'import sys; print(sys.executable)')"
+export PATH="$PWD/bin:$PATH"
 
-# 未安装：cd 到你自己的克隆目录（下面是占位路径，换成你的）
-cd /path/to/project-memory
-python3 -m project_memory init --repo "$DEMO" --install both
+# 任意目录
+project-memory init --repo "$DEMO" --install both
 ```
 
-**下文统一写 `PYTHONPATH=.project-memory/tooling python3 -m project_memory`，那是「未安装」语境。** 如果你用的解释器已经 pip 安装了本项目（非 editable 的 wheel 安装），把这一整段换成 `project-memory` 再执行：`sys.path` 上同时出现 `site-packages` 里的实体包副本和仓库内副本时，ADR-0005 的同名包防篡改守卫会 exit 3，并在 stderr 点名那份副本、提示改用启动器。这是设计行为，不是故障。实测在装了 `1.2.1` wheel 的干净 venv 里：`PYTHONPATH` 形式 exit 3，而 `project-memory`（Git Bash）、`project-memory.cmd`（cmd）与不带 `PYTHONPATH` 的 `python -m project_memory` 三种入口都 exit 0，`init` 与 `audit` 结果一致。editable 安装（`pip install -e .`）是例外：它只在 `site-packages` 留 `.pth` 与 finder，没有实体包目录，守卫扫不到，因此不会 exit 3。
+Windows cmd 的对应设置见 [README](../README.md#快速开始)。**下文统一写 `project-memory`。** 原生包装器先以 `-I -P` 隔离解释器，再按绝对路径加载 launcher；不要用裸 `python -m project_memory` 或 `PYTHONPATH=... project-memory` 作为日常入口。后者在 wheel 安装后可能让两份同名包同时进入 `sys.path`，触发 ADR-0005 守卫并 exit 3；这不是需要用户修复的故障，换用原生启动器即可。
 
 `--install both` 会把 Skill 放进目标仓库的 `.agents/skills/project-memory/` 和 `.claude/skills/project-memory/`，同时把可离线运行的 CLI 复制到 `.project-memory/tooling/`。初始化只创建缺失文件，不覆盖、不提交、不推送。
 
-返回的 `init_report` 里有四项值得看：
+返回的 JSON（`kind` 为 `init_report`，字段在顶层）里有四项值得看：
 
 - `created`：新建了哪些文件。
 - `skipped_existing`：因已存在而跳过的文件。这不是错误。
@@ -105,7 +107,7 @@ last_verified_at: 2026-10-25
 
 ```bash
 cd "$DEMO"
-PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo . --scope current --fail-on high
+project-memory audit --repo . --scope current --fail-on high
 ```
 
 刚填完入口但还没写 `last_verified_at` 时，退出码是 0，会出现一个 low 级 `entry_doc_unverified`。补上日期后，同样的命令应该没有入口相关发现。
@@ -126,10 +128,27 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo . --sc
 }
 ```
 
+先放入一条与任务相关的 canonical 规范，让第一次检索就有真实上下文。新建 `docs/client-timeout.md`，把 `YYYY-MM-DD` 换成今天；只有确实核对过内容后才填写 `last_verified_at`：
+
+```markdown
+---
+id: client-timeout
+title: 请求客户端超时规范
+kind: reference
+status: current
+owner: demo-team
+last_verified_at: YYYY-MM-DD
+---
+
+# 请求客户端超时规范
+
+请求客户端的超时必须可配置，默认 30 秒。连接失败和读取超时都要覆盖重试路径；重试不得改变业务语义。新增或修改超时行为时，必须补充超时与重试测试。
+```
+
 取任务上下文：
 
 ```bash
-PYTHONPATH=.project-memory/tooling python3 -m project_memory start \
+project-memory start \
   --repo . --task-file task.json --top-k 6
 ```
 
@@ -145,7 +164,7 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory start \
 做一点工作后记录交接：
 
 ```bash
-PYTHONPATH=.project-memory/tooling python3 -m project_memory handoff \
+project-memory handoff \
   --repo . --task demo-001 --agent codex --run-id run-01 \
   --completed "增加 timeout 配置项" \
   --remaining "补充重试路径测试" \
@@ -157,7 +176,7 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory handoff \
 生成完成报告：
 
 ```bash
-PYTHONPATH=.project-memory/tooling python3 -m project_memory finish \
+project-memory finish \
   --repo . --task-file task.json \
   --test-evidence "本地：unittest 12 passed" \
   --docs-impact not-applicable \
@@ -174,7 +193,7 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory finish \
 python -m unittest discover -s tests > tut-test.log 2>&1
 rc=$?    # 用命令真实的退出码，不要手填 0
 
-PYTHONPATH=.project-memory/tooling python3 -m project_memory finish \
+project-memory finish \
   --repo . --task-file task.json \
   --test-command "python -m unittest discover -s tests" \
   --test-exit "$rc" --test-log ./tut-test.log \
@@ -189,8 +208,8 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory finish \
 ### 1.6 图谱与检索
 
 ```bash
-PYTHONPATH=.project-memory/tooling python3 -m project_memory graph --repo .
-PYTHONPATH=.project-memory/tooling python3 -m project_memory search --repo . "项目 状态"
+project-memory graph --repo .
+project-memory search --repo . "项目 状态"
 ```
 
 `graph` 默认写到 `.project-memory/cache/graph.json`，可以重建，不能当权威。`search` 默认按词法匹配，英文按 token、中文按双字，并排除 legacy、mirror、`historical`、`superseded`、`archived` 文档。`evidence` 文档仍可能出现在结果里，要看返回的 `status`，不要直接当成当前结论。想查历史或镜像，需要显式加 `--include-archived` 或 `--include-mirror`。
@@ -214,9 +233,8 @@ rm -rf "$DEMO"
 |---|---|---|
 | 适用场景 | 新仓库，还没有成体系的文档 | 已有 `doc/`、`doc/new_doc` 或多根布局 |
 | 文档根 | 默认 `docs` | 必须显式传 `--docs-root` |
-| 生成内容 | INDEX、CURRENT_STATE、架构占位、GitHub 模板、审计 workflow | 只建 `.project-memory/` 和 ADR 目录说明 |
-| `entry_doc` | 自动指向 `docs/CURRENT_STATE.md`，但还没有核验 | `null`，需要补文档后手动设置 |
-| 风险 | 可能与已有 `doc/` 竞争 | 不碰旧文档，但需要自己补入口 |
+| 生成内容 | INDEX、CURRENT_STATE、架构占位、GitHub 模板、审计 workflow | `.project-memory/`、ADR 目录说明和可选的入口草稿 |
+| `entry_doc` | 自动指向 `docs/CURRENT_STATE.md`，待核验 | 用 `--entry-doc` 选择规范根内的 Markdown，省略时为 `null` |
 
 如果仓库里已经有 `doc/`，而你没有显式传 `--docs-root docs`，`init` 会拒绝创建 `docs/`。这是为了避免出现两个文档来源。
 
@@ -225,23 +243,28 @@ rm -rf "$DEMO"
 新仓库：
 
 ```bash
-python3 -m project_memory init --repo /path/to/repo --install both
+project-memory init --repo /path/to/repo --install both
 ```
 
 已有布局：
 
 ```bash
-python3 -m project_memory init --repo /path/to/workspace --install none --profile overlay \
+project-memory init --repo /path/to/workspace --install none --profile overlay \
   --docs-root doc/new_doc \
+  --entry-doc doc/new_doc/CURRENT_STATE.md \
   --mirror-root path/to/read-only-mirror \
   --legacy-root doc/_legacy_2026-10-23
 ```
 
-`mirror_roots` 是只读副本。工具会检查漂移，但不允许把镜像内容复制回来。`legacy_roots` 默认不参与检索。`mirror_policy` 默认是 `active`，只有人明确接受已知漂移后，才能改成 `frozen`。冻结后漂移降为 medium，仍然会报告。
+如果不确定怎么开始，先跑 `project-memory doctor --repo /path/to/workspace`。仓库只有一个 `docs/` 或 `doc/` 时，它会建议 overlay 命令。两个目录都存在时，先确认哪个目录是规范文档根。
+
+指定的入口已存在时保留文件。缺失时生成 `draft`。可以从入口链接已有的 reStructuredText 等资料，任务检索读取 Markdown 中的说明。`mirror_roots` 是只读副本，`legacy_roots` 默认不参与检索。`mirror_policy` 默认是 `active`，由人确认后可改为 `frozen`，已知漂移继续以 medium 报告。
+
+配置已存在时，`project-memory init --repo . --install both` 可以补装 Skill。先读输出中的 `layout_source`、`doc_roots` 和 `entry_doc`，确认实际使用的布局，再用 `git status --short` 检查新增文件。重复初始化沿用现有配置，只补齐工具、模板和指定的 Skill 文件。需要调整布局时直接审查并修改 `.project-memory/config.json`。
 
 ### 2.3 初始化后由人完成的六件事
 
-1. 填入口文档，核对后写 `last_verified_at`。overlay 还要补建入口，并在 `.project-memory/config.json` 设置 `entry_doc`。
+1. 填入口文档，审查通过后设为 `current` 并填写 `last_verified_at`。overlay 省略 `--entry-doc` 时，可在核对入口后于 `.project-memory/config.json` 设置 `entry_doc`。
 2. 参考 `.github/CODEOWNERS.example` 配置真正的 `.github/CODEOWNERS`。示例本身不生效。
 3. 在 GitHub 开启分支 Ruleset、必需审查和必需状态检查。CLI 没有权限做这些。
 4. 检查生成的工作流，把 Action 固定到审核过的完整 SHA，并按组织策略调整权限。
@@ -264,14 +287,14 @@ python3 -m project_memory init --repo /path/to/workspace --install none --profil
 
 ---
 
-## 3. 八个命令
+## 3. 核心八命令与扩展命令
 
-所有命令输出 JSON。需要保存时加 `--output FILE`；`handoff` 用 `--store` 控制目录。公共参数 `--repo` 默认当前目录。
+`status` 和 `doctor` 默认输出 Markdown；`timing report` 和 `reconcile` 默认输出 JSON。需要保存时加 `--output FILE`；`handoff` 用 `--store` 控制目录。公共参数 `--repo` 默认当前目录。
 
 ### 3.1 `init`
 
 ```bash
-python3 -m project_memory init --repo . --install agents --profile full
+project-memory init --repo . --install agents --profile full
 ```
 
 第一次接入或补装 Skill 时使用。重复执行安全，已存在的文件会进入 `skipped_existing`。它不会修改已有文档，不会创建第二个 `docs/`，也不会提交。
@@ -280,15 +303,15 @@ python3 -m project_memory init --repo . --install agents --profile full
 
 ```bash
 # 在线 Issue
-PYTHONPATH=.project-memory/tooling python3 -m project_memory start \
+project-memory start \
   --repo . --issue 325 --slug YOUR_ORG/YOUR_REPO
 
 # 离线快照
-PYTHONPATH=.project-memory/tooling python3 -m project_memory start \
+project-memory start \
   --repo . --issue-file examples/issue-325.json
 
 # 本地任务
-PYTHONPATH=.project-memory/tooling python3 -m project_memory start \
+project-memory start \
   --repo . --task-file task.json
 ```
 
@@ -297,7 +320,7 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory start \
 ### 3.3 `handoff`
 
 ```bash
-PYTHONPATH=.project-memory/tooling python3 -m project_memory handoff \
+project-memory handoff \
   --repo . --task 325 --agent codex --run-id run-02 \
   --base-sha <40 位完整 SHA> \
   --completed "..." --remaining "..." --blocker "..." --evidence "PR #342"
@@ -308,20 +331,20 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory handoff \
 ### 3.4 `finish`
 
 ```bash
-PYTHONPATH=.project-memory/tooling python3 -m project_memory finish \
+project-memory finish \
   --repo . --issue 325 --pr 342 --slug YOUR_ORG/YOUR_REPO \
   --test-evidence "CI run URL" \
   --docs-impact updated
 ```
 
-五个 gate：`pr_merge_evidence`、`test_evidence_present`、`docs_impact`、`review_attestation`、`knowledge_audit`。`--reviewed-by` 只是声明，不是独立验证；`--docs-impact not-applicable` 至少需要 12 个字符的理由。全部 pass 才会给出 `ready_for_human_verification`，这仍然只是“建议人去验证”。
+六个 gate 并列检查：`pr_merge_evidence`、`test_evidence_present`、`ci_evidence`、`docs_impact`、`review_attestation`、`knowledge_audit`。`--reviewed-by` 只是声明，不是独立验证；`--docs-impact not-applicable` 至少需要 12 个字符的理由。全部 pass 才会给出 `ready_for_human_verification`，这仍然只是“建议人去验证”。
 
 离线环境用 `--issue-file` 或 `--task-file`，再加 `--pr-file`，替代 `--issue` / `--pr` 和 `--slug`。
 
 ### 3.5 `decision`
 
 ```bash
-PYTHONPATH=.project-memory/tooling python3 -m project_memory decision \
+project-memory decision \
   --repo . --title "缓存口径" --topic cache --issue 325 \
   --owner backend-team --rationale "..." --options "A: ...; B: ..."
 ```
@@ -331,7 +354,7 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory decision \
 ### 3.6 `new-doc`
 
 ```bash
-PYTHONPATH=.project-memory/tooling python3 -m project_memory new-doc \
+project-memory new-doc \
   --repo . --id DOC-CACHE-001 --title "缓存口径" \
   --kind canonical --status draft --owner backend-team \
   --path doc/new_doc/topics/cache.md --issue 325
@@ -343,11 +366,11 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory new-doc \
 
 ```bash
 # 合并门禁：只看当前知识
-PYTHONPATH=.project-memory/tooling python3 -m project_memory audit \
+project-memory audit \
   --repo . --scope current --fail-on high
 
 # 周期复核：全量
-PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo .
+project-memory audit --repo .
 ```
 
 `--fail-on` 可取 `high`、`medium`、`low`、`none`。命中阈值时退出码为 2。扫描到零篇 canonical 文档本身是 high，这是为了避免配置写错后出现“空仓库也能通过”。确实允许空仓时，加 `--allow-empty`。
@@ -369,19 +392,41 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo .
 ### 3.8 `graph` 和 `search`
 
 ```bash
-PYTHONPATH=.project-memory/tooling python3 -m project_memory graph --repo .
-PYTHONPATH=.project-memory/tooling python3 -m project_memory search --repo . "缓存 失效"
+project-memory graph --repo .
+project-memory search --repo . "缓存 失效"
 ```
 
 `search` 默认排除 legacy、historical、superseded、archived 和 mirror；`evidence` 文档可能被返回，需要按 `status` 判断。语义检索必须提供本地模型目录：
 
 ```bash
 python3 -m pip install -e '.[semantic]'
-PYTHONPATH=.project-memory/tooling python3 -m project_memory search \
+project-memory search \
   --repo . --backend semantic --model /absolute/local/model "缓存 失效"
 ```
 
 它不会自动下载模型，也不会把私有文档发给第三方嵌入服务。
+
+### 3.9 其余命令
+
+上面八个是日常任务流的核心。CLI 还提供以下命令（一句话口径来自 `project-memory --help`，详细用法见 [OPERATIONS](OPERATIONS.zh-CN.md) 与 [README](../README.md)）：
+
+| 命令 | 作用 |
+|---|---|
+| `status` | 一屏汇总当前状态、阻塞、下一步与验证耗时（只读） |
+| `doctor` | 检查安装、配置、入口文档和仓库内工具副本，给出恢复动作（只读） |
+| `test-run` | 在不可变提交快照中执行命令并生成执行收据 |
+| `timing report` | 统计执行收据中的改动到验证耗时（只读） |
+| `verify` | 独立验证记录；验证者不能是被验证的执行 |
+| `goal` | 目标记忆：成功标准、证据与状态转换 |
+| `run` | Agent 执行记忆：启动、检查点、恢复、结束 |
+| `defect` | 缺陷记录与修复状态 |
+| `approval` | 签名审批事件：请求、外部签名、附加与验签 |
+| `evidence` | 签名证据清单：请求、外部签名、附加与验签 |
+| `reconcile` | 对账 Goal、执行、验证、缺陷、ADR 与当前文档 |
+| `sync-tooling` | 刷新仓库内 vendored 工具；默认只预览，`--write` 才写 |
+| `mcp` | 启动只读 MCP stdio 服务：状态、词法检索、验证耗时 |
+
+本地 `verify` 输出 `MANUAL_REVIEW_REQUIRED` 时返回 2。授权复核者确认覆盖后，可用 `verification request` 导出待签文件，再通过 `verification attach` 导入外部签名。`VERIFIED` 与可信的 `achieved` 仍需受保护信任锚。详见[覆盖复核签名](OPERATIONS.zh-CN.md#覆盖复核签名)。
 
 ---
 
@@ -485,7 +530,7 @@ accepted ADR > 当前 canonical 文档 > 代码与日志 > legacy/镜像。
 3. 用 `start` 取任务上下文，用 `handoff` 记录交接，用 `finish` 生成完成报告。
 
 门禁：
-PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo . --scope current --fail-on high
+project-memory audit --repo . --scope current --fail-on high
 
 不要做：
 - 不自行把 draft 改成 current，不自行把 proposed 改成 accepted；
@@ -496,9 +541,31 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo . --sc
 
 ### 6.3 多个 Agent 怎么协作
 
-同一个任务、不同 Agent，各自用唯一的 `run-id`，交接记录不会互相覆盖。第二个 Agent 只读入口和上一份 `handoff`，不要复制完整聊天上下文。交接里写事实和证据路径，例如提交、日志、测试命令与结果。
+同一个任务的每个会话使用独立的 `run-id`。已有 Goal 时，执行者可按下列顺序登记、写检查点和交接。示例中的目标、任务、Agent 和模型标识需要替换成实际值。
 
-任何 Agent 的输出都停留在 `reported_unverified`，直到人或 CI 独立核对。
+```bash
+project-memory run start --repo . --goal G-PAGE-SIZE --task page-size --run-id page-01 --agent dev-agent --model-provider PROVIDER --model-id MODEL --session-id SESSION
+project-memory run checkpoint --repo . --task page-size --run-id page-01 --completed '限制页大小上限 100' --remaining '补齐页大小下限 1' --evidence paging.py
+project-memory run finish --repo . --task page-size --run-id page-01 --completed '限制页大小上限 100' --remaining '补齐页大小下限 1' --next-action '实现下限后复核缺省值 20' --changed-file paging.py
+```
+
+第二个 Agent 需要仓库路径和任务 ID。如果任务 ID 在多个目标下复用，再提供目标 ID。
+
+```bash
+project-memory run resume --repo . --task page-size --goal G-PAGE-SIZE
+```
+
+先看 `status` 和 `checks`，再核对 `completed`、`remaining`、`evidence` 及提交。当前执行自己的交接或检查点优先，已有的上一份交接可在 `inherited_handoff` 阅读。进度记录中的测试、结论和后续动作都需要复核。确认后以新的 `run-id` 开始接续，由实际验证者记录独立验证结果。
+
+本地验证先用 `test-run` 针对候选提交生成收据。用 `goal show` 查看 `goal.success_criteria`。同一份收据覆盖多项标准时，为每项必达标准分别传入 `--covers ID '哪条断言覆盖了这项标准'`。例如 C1 要求缺省值为 20，C2 要求将页大小限制在 1 到 100：
+
+```bash
+project-memory verify --repo . --target-run page-01 --verifier-run page-review --standard '分页行为' --verdict pass --evidence-level locally_observed --test-receipt EXE-ID --covers C1 '缺省参数的断言检查结果为 20' --covers C2 '0 和 101 的断言分别检查返回 1 和 100' --dry-run
+```
+
+示例中的 `page-review` 是已登记的独立验证执行，`EXE-ID` 替换为实际收据 ID。缺项时看 `mapping.missing`。成功生成预览后可去掉 `--dry-run` 保存。待审时 JSON 的 `status` 为 `MANUAL_REVIEW_REQUIRED`，退出码为 2。维护者可在 `project-memory status` 找到当前提交的待复核记录，并按提示用 `verification review` 核对各标准的说明、收据与执行来源。详细字段和多份收据的映射格式见 [独立验证工作流](../skill/project-memory/references/workflows.md#独立验证) 与 [成功标准证据映射](../skill/project-memory/references/data-contracts.md#criterion-evidence-mapping)。
+
+验证会绑定执行者和验证者两份运行记录。要为验证会话留交接，先结束该会话，再写验证记录。若之后改动任一运行记录，需针对新记录重新验证。
 
 ### 6.4 Token 成本
 
@@ -535,7 +602,7 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo . --sc
 ### 每次 PR
 
 ```bash
-PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo . --scope current --fail-on high
+project-memory audit --repo . --scope current --fail-on high
 ```
 
 把它设为必需状态检查。它只守当前知识，不受历史文档存量影响。
@@ -543,7 +610,7 @@ PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo . --sc
 ### 每周
 
 ```bash
-PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo .
+project-memory audit --repo .
 ```
 
 全量体检。mirror、legacy、evidence 的发现用于人工复核，不要为了清零去改写历史。高价值项转成 Issue，并写明是接受、整改还是忽略，以及由谁决定。
@@ -622,7 +689,7 @@ start  ->  上下文包（文档、ADR、base SHA、warnings）
 handoff（完成项、剩余项、阻塞、证据）
     |
     v
-finish（五个 gate；缺项即 do_not_close）
+finish（六个 gate；缺项即 do_not_close）
     |
     v
 audit --scope current --fail-on high
@@ -658,48 +725,28 @@ audit --scope current --fail-on high
 
 ---
 
-## 11. 发布前检查
+## 11. 发布状态与仍缺的事
 
-这份分发目前是内部可用 beta，还不是成熟产品。对外发布前，至少确认下面这些。
+分发已正式发布：Tag、GitHub Release、公开制品与构建来源证明、双平台 CI 必需检查、签名审批门禁都已就位。当前发布基线与逐条事实只写在 [CURRENT_STATE.md](CURRENT_STATE.md)，本文不复述版本号。下面是仍然成立的缺口，对外表述时不要越过它们：
 
-### 代码与测试
-
-- [ ] 在干净环境跑 `python3 -m unittest discover -s tests -v`，记录解释器版本和耗时。
-- [ ] 补测 Python 3.11。当前证据只覆盖 3.12。
-- [ ] 构建 wheel，在全新虚拟环境安装，跑一次 `project-memory --help` 和 `init`。
-- [ ] 确认 demo、快照和测试夹具里没有绝对私有路径、Token 或内部仓库名。
-
-### 文档
-
-- [ ] README、教程、架构、操作手册对同一行为的描述一致。
-- [ ] 明确写出不做什么：不自动批准、不自动关闭、不推送、不判断语义冲突。
-- [ ] 提供真实的端到端输出，不只写“已测试”。
-- [ ] 教程里的命令逐条复制执行过。
-
-### 仓库工程
-
-- [ ] 选择 LICENSE。当前分发没有许可证文件。
-- [ ] 初始化 Git，确定默认分支，写 `.gitattributes` 统一换行。
-- [ ] 决定版本和发布方式。`pyproject.toml` 有版本字段，但没有变更记录和升级策略。
-- [ ] 建立远程、分支保护和必需 CI；发布账号使用最小权限。
-- [ ] 打 tag 前确认 `skill/` 与 `.project-memory/tooling/` 的同步方式，避免两份副本漂移。
-
-### 对外表述
-
-- [ ] 标注 beta 和已知限制，不宣称“生产级授权或知识服务”。
-- [ ] 说明 schema 只做解析，没有做实例校验。
-- [ ] 说明没有真实 GitHub 或 CI 审批证据，`--reviewed-by` 只是声明。
-- [ ] 说明跨进程并发和断电恢复没有验证。
-- [ ] 说明语义检索需要本地模型，默认只保证词法检索。
+- [ ] 选择 LICENSE。当前分发仍没有许可证文件。
+- [ ] 补测 Python 3.11。现有测试证据覆盖 3.12（本机与 CI）。
+- [ ] 断电与崩溃恢复没有实测证据；写入的 no-clobber 语义有测试，掉电没有。
+- [ ] 语义检索没有在真实模型上验证；默认只保证词法检索。
+- [ ] JSON Schema 只作为契约文档被解析，没有对生成记录做实例校验。
+- [ ] 批准是否来自独立真人不由工具证明：`approved_by` 是邮箱声明（`claimed_unverified`）；签名审批证明锚持有者认可该提交，不证明人的独立性。
+- [ ] 跨模型接续实验没有完成；真实实验只验证过同一模型的独立会话。
 
 ---
 
 ## 12. 已知限制
 
+逐条现状与发布事实以 [CURRENT_STATE.md](CURRENT_STATE.md) 为准；本节只列使用层面的边界。
+
 - 审计查结构，不查语义矛盾。两篇措辞不同但结论冲突的文档，仍然要人读。
 - JSON Schema 目前只作为契约文档被解析，没有对生成记录做 Draft 2020-12 实例校验。
-- 没有在线验证真实 GitHub Issue、PR、CI 或审批。快照和声明都标为未验证。
-- 并发只测过同进程线程。多进程、多机器和崩溃恢复没有证据。
+- CLI 不在线核验 GitHub Issue、PR 或 CI；快照和声明标为未验证。审批记录可本地验签（`approval verify`），但信任锚对当前进程可写时一律拒绝信任，本地验证最多 `MANUAL_REVIEW_REQUIRED`。
+- 跨进程记录锁与写入前仓库边界检查已有回归测试（含 POSIX fork 继承）；它们是同用户进程间的防误用边界，不是对抗恶意本地进程的密码学边界。多机器协调与断电恢复没有证据。
 - 语义检索没有在真实模型上验证。默认词法检索对长文档和同义词的处理有限。
 - 不提供向量库、组织级知识图谱，也不自动写回 Issue 或 PR。
 - 入口文档的质量取决于人。工具只能发现缺失、非 current 和过期，发现不了“写得很自信但事实错误”。

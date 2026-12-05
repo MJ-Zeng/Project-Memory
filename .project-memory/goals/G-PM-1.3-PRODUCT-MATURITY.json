@@ -1,0 +1,117 @@
+{
+  "adrs": [],
+  "approvals": [
+    {
+      "approval_authority": "claimed_unverified",
+      "at": "2026-12-05T05:45:36+00:00",
+      "by": "2427474674@qq.com",
+      "from": "proposed",
+      "reason": "所有者于 2026-12-05 会话明示授权 Agent 代为批准并推进（工具标注为 claimed_unverified）",
+      "to": "approved"
+    }
+  ],
+  "approved_by": "2427474674@qq.com",
+  "background": "1.3.0 本地候选版已具备隔离执行与签名验证核心链路，但实测仍存在 Windows init/sync-tooling 将 pm.sh 改写为 CRLF、wheel/sdist 未为 pm.sh 固定 0o755 可执行位、goal evidence 重复登记非严格磁盘幂等、execution 快照清单与日志未原子写入、以及 doctor/sync-tooling 忽略 tooling 被 .gitignore 排除等成熟度阻力。",
+  "constraints": [],
+  "created_at": "2026-12-05T05:23:04+00:00",
+  "history": [
+    {
+      "at": "2026-12-05T05:23:04+00:00",
+      "by": "PM-01",
+      "from": null,
+      "reason": "created",
+      "to": "proposed"
+    },
+    {
+      "at": "2026-12-05T05:45:36+00:00",
+      "by": "2427474674@qq.com",
+      "from": "proposed",
+      "reason": "所有者于 2026-12-05 会话明示授权 Agent 代为批准并推进（工具标注为 claimed_unverified）",
+      "to": "approved"
+    },
+    {
+      "at": "2026-12-05T05:45:36+00:00",
+      "by": "PM-01",
+      "from": "approved",
+      "reason": "所有者授权后激活执行 1.3.x 产品成熟度目标",
+      "to": "active"
+    }
+  ],
+  "id": "G-PM-1.3-PRODUCT-MATURITY",
+  "issues": [],
+  "kind": "goal",
+  "outcome": "在 Windows 与 POSIX 上从构建、安装、初始化、同步工具到目标证据与执行产物落盘，实现字节级行尾与权限一致、严格磁盘幂等、全链路原子持久化及无误导的自检提示。",
+  "owner": "PM-01",
+  "prs": [],
+  "revision": 9,
+  "schema_version": "1.2",
+  "status": "active",
+  "success_criteria": [
+    {
+      "evidence": [
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "本地打包校验 wheel/sdist 中 pm.sh 具备 0o755 与 LF 行尾，Windows 离线安装 init 产出的 3 份 pm.sh 通过 WSL /bin/sh -n 语法直通验证（exit 0）；阶段证据，仍待独立验证与人工批准。",
+          "ref": ".project-memory/evidence/G-PM-1.3-MATURITY-C1-C3-packaging-crossos.log"
+        },
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "WSL Ubuntu 6.18（Python 3.14.4）实测 Windows 构建的 1.3.0 wheel 解包、0o755 权限与 LF 校验、init 后通过 shebang 直跑 ./pm.sh 全部通过（exit 0）。",
+          "ref": ".project-memory/evidence/G-PM-1.3-MATURITY-LINUX-WSL-verification.log"
+        }
+      ],
+      "id": "C1",
+      "required": true,
+      "statement": "跨平台构建（wheel/sdist）与 init/sync-tooling 保持 pm.sh 的 LF 行尾与 POSIX 0o755 可执行位，不因 Windows 文本换行破坏目标仓库脚本。"
+    },
+    {
+      "evidence": [
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "离线安装包实测 goal evidence 严格磁盘幂等（added=true/false、文件字节不变）及解压 sdist 原子写入测试全过（exit 0）；阶段证据。",
+          "ref": ".project-memory/evidence/G-PM-1.3-MATURITY-C1-C3-packaging-crossos.log"
+        }
+      ],
+      "id": "C2",
+      "required": true,
+      "statement": "goal evidence 重复登记相同证据严格磁盘幂等（不递增 revision 或改写文件），且快照清单、执行日志与收据全部通过原子写入持久化。"
+    },
+    {
+      "evidence": [
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "离线安装包实测 doctor 与 sync-tooling 在 tooling 被 .gitignore 忽略时输出明确告警且不建议 --write（exit 0）；阶段证据。",
+          "ref": ".project-memory/evidence/G-PM-1.3-MATURITY-C1-C3-packaging-crossos.log"
+        }
+      ],
+      "id": "C3",
+      "required": true,
+      "statement": "doctor 与 sync-tooling 对被 .gitignore 忽略的 .project-memory/tooling 给出明确告警与无误导建议，与 init 行为一致。"
+    },
+    {
+      "evidence": [
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "本地 Windows 全量测试（PROJECT_MEMORY_REQUIRE_OPENSSL=1）：603 passed, 5 skipped, 118 subtests passed (exit 0)；阶段证据，仍待 hosted CI、独立验证与人工批准。",
+          "ref": ".project-memory/evidence/G-PM-1.3-MATURITY-C4-windows-full-pytest.log"
+        },
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "WSL Ubuntu（Python 3.14.4 + OpenSSL 3.5.5 + Bubblewrap 0.11.1）实测 Linux Bubblewrap 隔离执行收据（exit 0）及 15 个 POSIX/OpenSSL 测试模块 286 passed（0 failed，20.57s）；与 Windows 604 passed 共同作为本地阶段证据，仍待 hosted CI、独立签名验证与人工签核。",
+          "ref": ".project-memory/evidence/G-PM-1.3-MATURITY-LINUX-WSL-verification.log"
+        }
+      ],
+      "id": "C4",
+      "required": true,
+      "statement": "新增与既有全量回归测试（含 OpenSSL 门禁、离线 wheel 安装冒烟、解压 sdist 回归及 WSL /bin/sh 直通校验）在当前提交通过并留下跨检出持久化证据，经独立验证与人工批准后才允许流转达成。"
+    }
+  ],
+  "title": "Project Memory 1.3.x 跨平台交付成熟度与幂等可靠性",
+  "updated_at": "2026-12-05T06:04:07+00:00"
+}

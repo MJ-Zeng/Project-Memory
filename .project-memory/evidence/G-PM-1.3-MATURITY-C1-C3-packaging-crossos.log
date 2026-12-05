@@ -1,0 +1,91 @@
+# Project Memory 1.3.x Maturity Verification (C1/C2/C3 Packaging, Cross-OS LF+0o755, Doctor, Idempotency)
+generated_at=2026-12-05T05:29:35+00:00
+source_repo=C:\Users\ZMJ\.qoder-cn\worktrees\app\727419\project-memory-mvp
+base_head=7da268895a3f29188bf305fbc5d1383760a24571
+
+$ C:\SoftWare\Anconda\python.exe -m build --outdir C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\dist
+  exit_code=0
+  stdout: * Creating isolated environment: venv+pip...
+  stdout: * Installing packages in isolated environment:
+  stdout:   - setuptools>=70.1
+  stdout: * Getting build dependencies for sdist...
+  stdout: running egg_info
+  stdout: ... (407 lines total)
+  stderr: warning: no previously-included files matching '__pycache__' found anywhere in distribution
+  stderr: warning: no previously-included files matching '*.py[cod]' found anywhere in distribution
+  stderr: warning: no previously-included files matching '*.egg-info' found anywhere in distribution
+wheel=project_memory_skill-1.3.0-py3-none-any.whl bytes=269259 sha256=54c2b2d60213e66aaea0ad1922b221b4e65587f77ead55484d32770b741ea0cb
+sdist=project_memory_skill-1.3.0.tar.gz bytes=593141 sha256=9325ba986468c94d08f9279e0a21a7fa7d59cc31e010ad5e2fef00f258f4bdde
+wheel_exec_check=PASS launcher_mode=0o755 pm_sh_mode=0o755 pm_sh_lf=True
+sdist_exec_check=PASS bin_and_pm_sh_mirrors_mode=0o755 pm_sh_lf=True
+$ C:\SoftWare\Anconda\python.exe -m venv C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\venv
+  exit_code=0
+$ C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\venv\Scripts\python.exe -m pip install --no-index --find-links C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\dist project-memory-skill==1.3.0
+  exit_code=0
+  stdout: Looking in links: c:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\dist
+  stdout: Processing c:\users\zmj\appdata\local\temp\pm-maturity-b8hgwh1q\dist\project_memory_skill-1.3.0-py3-none-any.whl
+  stdout: Installing collected packages: project-memory-skill
+  stdout: Successfully installed project-memory-skill-1.3.0
+$ C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\venv\Scripts\project-memory.cmd init --repo C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\win_init_repo --install both
+  exit_code=0
+  stdout: {
+  stdout:   "created": [
+  stdout:     ".project-memory/config.json",
+  stdout:     ".project-memory/.gitignore",
+  stdout:     ".project-memory/templates/task.md",
+  stdout: ... (181 lines total)
+windows_init_pm_sh_lf_check=PASS count=3
+$ wsl.exe /bin/sh -n /mnt/c/Users/ZMJ/AppData/Local/Temp/pm-maturity-b8hgwh1q/win_init_repo/.agents/skills/project-memory/scripts/pm.sh
+  exit_code=0
+  stderr: [wsl.exe UTF-16LE localhost-proxy notice stripped]
+  stderr: �FO*g\��P0R WSL0NAT !j_
+  stderr: N�v WSL 
+wsl_dash_syntax_on_windows_init_pm_sh=PASS
+$ C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\venv\Scripts\project-memory.cmd goal create --repo C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\win_init_repo --id G-IDEM --title Idempotency --background bg --outcome out --owner owner --criterion C1 pass
+  exit_code=0
+  stdout: {
+  stdout:   "created": true,
+  stdout:   "dry_run": false,
+  stdout:   "goal": {
+  stdout:     "adrs": [],
+  stdout: ... (42 lines total)
+$ C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\venv\Scripts\project-memory.cmd goal evidence --repo C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\win_init_repo --id G-IDEM --criterion C1 --kind test --ref .project-memory/evidence/check.log --exit-code 0
+  exit_code=0
+  stdout: {
+  stdout:   "added": true,
+  stdout:   "criterion": "C1",
+  stdout:   "evidence": {
+  stdout:     "exit_code": 0,
+  stdout: ... (55 lines total)
+$ C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\venv\Scripts\project-memory.cmd goal evidence --repo C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\win_init_repo --id G-IDEM --criterion C1 --kind test --ref .project-memory/evidence/check.log --exit-code 0
+  exit_code=0
+  stdout: {
+  stdout:   "added": false,
+  stdout:   "criterion": "C1",
+  stdout:   "evidence": {
+  stdout:     "exit_code": 0,
+  stdout: ... (55 lines total)
+goal_evidence_disk_idempotency=PASS
+$ C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\venv\Scripts\project-memory.cmd sync-tooling --repo C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\win_init_repo
+  exit_code=0
+  stdout: {
+  stdout:   "added": [],
+  stdout:   "changed": [],
+  stdout:   "dry_run": true,
+  stdout:   "extra": [],
+  stdout: ... (14 lines total)
+$ C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\venv\Scripts\project-memory.cmd doctor --repo C:\Users\ZMJ\AppData\Local\Temp\pm-maturity-b8hgwh1q\win_init_repo --format json
+  exit_code=0
+  stdout: {
+  stdout:   "caveat": "doctor 只检查本机配置、入口和工具副本，不执行测试，不证明项目正确或审批有效。",
+  stdout:   "checks": [
+  stdout:     {
+  stdout:       "detail": "HEAD f108fcd065f634af6faa3dd4a65faa7765999573",
+  stdout: ... (68 lines total)
+doctor_and_sync_tooling_ignored_check=PASS
+$ C:\SoftWare\Anconda\python.exe -m pytest -q tests/test_evidence_portability_and_contracts.py tests/test_packaging.py tests/test_release_version_single_source.py
+  exit_code=0
+  stdout: .....................                                          [100%]
+  stdout: 21 passed, 10 subtests passed in 13.33s
+
+exit_code=0

@@ -56,19 +56,21 @@ class DistributionInputsTest(unittest.TestCase):
                           f'setup.py 必须把 Skill 复制到 bootstrap 回退查找的 {relative}')
         self.assertIn("ROOT / 'skill' / 'project-memory'", shim,
                       '构建副本必须来自唯一的 canonical skill/ 源树')
-        self.assertIn("cmdclass={'build_py': build_py_with_skill}", shim,
+        self.assertIn("'build_py': build_py_with_skill", shim,
                       '复制必须挂在 build_py 上，否则 wheel 里不会有资源')
 
     def test_build_shim_fails_closed_without_the_skill_tree(self):
         shim = (REPO / 'setup.py').read_text(encoding='utf-8')
         self.assertIn('raise SystemExit', shim,
                       'sdist 缺 skill/ 时必须显式失败，不能产出装不起 init 的 wheel')
+        self.assertIn('project_memory/_skill/project-memory/scripts/pm.sh', shim)
+        self.assertIn('必须使用 LF 行尾', shim)
 
     def test_manifest_ships_everything_needed_to_build_and_test_from_sdist(self):
         manifest = (REPO / 'MANIFEST.in').read_text(encoding='utf-8')
         for entry in ('recursive-include skill *', 'recursive-include tests *.py',
                       'recursive-include fixtures', 'recursive-include examples',
-                      'recursive-include .github *',
+                      'recursive-include .github *', 'recursive-include .agents *',
                       'recursive-include bin *', 'setup.py'):
             self.assertIn(entry, manifest, f'sdist 缺少 {entry}，从 sdist 构建或跑测试会失败')
 

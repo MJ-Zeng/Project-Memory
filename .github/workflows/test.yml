@@ -68,17 +68,40 @@ jobs:
       - name: Build sdist and wheel
         shell: bash
         run: python -m build
-      - name: Wheel must carry the Skill tree
+      - name: Distributions must carry the portable launcher and wheel Skill tree
         shell: bash
         run: |
           python - <<'PY'
-          import glob, zipfile
+          import glob, tarfile, zipfile
           wheel = glob.glob('dist/*.whl')[0]
           with zipfile.ZipFile(wheel) as z:
               names = z.namelist()
+              launchers = [entry for entry in z.infolist()
+                           if entry.filename.endswith('.data/scripts/project-memory')]
+              pm_helpers = [entry for entry in z.infolist()
+                            if entry.filename == 'project_memory/_skill/project-memory/scripts/pm.sh']
+              pm_sh_bytes = z.read(pm_helpers[0]) if len(pm_helpers) == 1 else b''
+          if len(launchers) != 1 or launchers[0].create_system != 3 or not (
+              launchers[0].external_attr >> 16 & 0o100
+          ):
+              raise SystemExit('wheel 缺少可执行的 POSIX 启动器')
+          if len(pm_helpers) != 1 or pm_helpers[0].create_system != 3 or not (
+              pm_helpers[0].external_attr >> 16 & 0o100
+          ) or b'\r\n' in pm_sh_bytes:
+              raise SystemExit('wheel 缺少可执行且为 LF 行尾的 pm.sh')
           target = 'project_memory/_skill/project-memory/SKILL.md'
           if target not in names:
               raise SystemExit(f'wheel 缺少 {target}；pip 安装后 init 会失败')
+          with tarfile.open(glob.glob('dist/*.tar.gz')[0], 'r:gz') as source:
+              launchers = [entry for entry in source.getmembers()
+                           if entry.name.endswith('/bin/project-memory')]
+              sdist_helpers = [entry for entry in source.getmembers()
+                               if entry.name.endswith('/scripts/pm.sh')]
+              sdist_crlf = any(b'\r\n' in source.extractfile(entry).read() for entry in sdist_helpers)
+          if len(launchers) != 1 or not (launchers[0].mode & 0o100):
+              raise SystemExit('sdist 缺少可执行的 POSIX 启动器')
+          if len(sdist_helpers) != 2 or any(not (entry.mode & 0o100) for entry in sdist_helpers) or sdist_crlf:
+              raise SystemExit('sdist 缺少可执行且为 LF 行尾的 pm.sh 镜像')
           print('wheel skill files:', sum(1 for n in names if '/_skill/' in n))
           PY
       - name: Clean venv install then init round trip

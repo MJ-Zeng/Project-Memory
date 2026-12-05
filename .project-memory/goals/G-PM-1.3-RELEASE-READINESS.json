@@ -1,0 +1,149 @@
+{
+  "adrs": [],
+  "approvals": [
+    {
+      "approval_authority": "claimed_unverified",
+      "at": "2026-12-04T14:41:42+00:00",
+      "by": "2427474674@qq.com",
+      "from": "proposed",
+      "reason": "用户授权继续推进 1.3.0 发布准备与真实试点 Goal",
+      "to": "approved"
+    }
+  ],
+  "approved_by": "2427474674@qq.com",
+  "background": "当前 feat/verification-completion 已完成签名验证收尾和本地试点，但正式发布、生产信任锚与干净 CI 验证仍需收口。",
+  "constraints": [
+    "不把测试锚或 Agent 自报身份当作生产信任锚。",
+    "不自动关闭 Issue、改变 Goal 状态或发布远程制品。"
+  ],
+  "created_at": "2026-12-04T14:21:22+00:00",
+  "history": [
+    {
+      "at": "2026-12-04T14:21:22+00:00",
+      "by": "PM-01",
+      "from": null,
+      "reason": "created",
+      "to": "proposed"
+    },
+    {
+      "at": "2026-12-04T14:41:42+00:00",
+      "by": "2427474674@qq.com",
+      "from": "proposed",
+      "reason": "用户授权继续推进 1.3.0 发布准备与真实试点 Goal",
+      "to": "approved"
+    },
+    {
+      "at": "2026-12-04T14:41:42+00:00",
+      "by": "PM-01",
+      "from": "approved",
+      "reason": "开始执行发布准备、生产信任锚和真实试点收口",
+      "to": "active"
+    }
+  ],
+  "id": "G-PM-1.3-RELEASE-READINESS",
+  "issues": [],
+  "kind": "goal",
+  "outcome": "在可复核的 CI、生产信任锚和真实团队试点基础上，将 1.3.0 候选版推进到可持续使用的正式版本。",
+  "owner": "PM-01",
+  "prs": [],
+  "revision": 14,
+  "schema_version": "1.2",
+  "status": "active",
+  "success_criteria": [
+    {
+      "evidence": [
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "本地 Windows 收尾回归 13 passed，作为阶段证据；尚不足以满足干净 CI 的完整 Windows/Ubuntu 测试与打包标准。",
+          "ref": ".project-memory/evidence/G-PM-1.3-C1-local-regression.log"
+        },
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "本地 Windows 全量测试（PROJECT_MEMORY_REQUIRE_OPENSSL=1）：601 passed, 5 skipped, 115 subtests passed (exit 0)，作为跨检出可复核的本地阶段证据；仍需干净 hosted CI 的 Windows/Ubuntu 测试与打包日志。",
+          "ref": ".project-memory/evidence/G-PM-1.3-C1-windows-full-pytest.log"
+        },
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "本地 WSL Ubuntu Linux（Python 3.14.4 + OpenSSL 3.5.5 + Bubblewrap 0.11.1）跨平台验证与 286 项 POSIX/OpenSSL 测试通过（exit 0），作为本地阶段证据；仍需 GitHub hosted CI 的 Windows/Ubuntu 全量矩阵日志。",
+          "ref": ".project-memory/evidence/G-PM-1.3-MATURITY-LINUX-WSL-verification.log"
+        }
+      ],
+      "id": "C1",
+      "required": true,
+      "statement": "Windows 和 Ubuntu 的完整测试与打包检查在干净 CI 环境通过，并保留可复核日志。"
+    },
+    {
+      "evidence": [
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "隔离沙箱三角色 ADR-0008 临时测试锚演练通过（执行者/执行签名/复核/审批正负对照与吊销拦截全过，exit 0）；仅作阶段演练证据，仍需外部配置生产信任锚。",
+          "ref": ".project-memory/evidence/G-PM-1.3-EXTERNAL-STEPS-SIMULATION.json"
+        }
+      ],
+      "id": "C2",
+      "required": true,
+      "statement": "执行者、复核者和审批者的生产信任锚完成配置，双角色预检和签名回传通过。"
+    },
+    {
+      "evidence": [
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "本地构建 wheel、离线安装并运行 project-memory 1.3.0；尚未发布远程制品。",
+          "ref": ".pytest_cache/goal-release/install-verification.log"
+        },
+        {
+          "kind": "commit",
+          "note": "当前提交已在本地 dev/v1.0 工作树完成 fast-forward 合并。",
+          "ref": "e207235126a3741e87733b953a8032c1b6631977"
+        },
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "本地构建 1.3.0 wheel/sdist（含 POSIX 0o755 启动器与 LF 行尾 pm.sh）、干净 venv 离线安装冒烟与解压 sdist 回归通过（exit 0），作为跨检出可复核的本地阶段证据；仍需远程同步与正式发布制品。",
+          "ref": ".project-memory/evidence/G-PM-1.3-C3-packaging-install.log"
+        }
+      ],
+      "id": "C3",
+      "required": true,
+      "statement": "feat/verification-completion 合并到 dev/v1.0，并从该提交生成可安装、可复核的 1.3.0 制品。"
+    },
+    {
+      "evidence": [
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "三轮隔离模拟团队试点：无锚负向阻断、三轮签名收尾通过、错误任务负向阻断，证据目录保持不变。该证据用于阶段验收，仍需真实团队试点。",
+          "ref": ".pytest_cache/goal-release/simulated-pilot-result.json"
+        },
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "基于 1.3.0 wheel 的自包含 WSL2 多角色隔离模拟试点：三轮正向 ready_for_local_review、三类负向阻断、幂等重试与 112 个 .project-memory 文件只读性全部通过（exit 0），作为跨检出可复核的阶段证据；仍需真实团队试点。",
+          "ref": ".project-memory/evidence/G-PM-1.3-C4-simulated-pilot.json"
+        },
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "隔离沙箱四步发布全链路演练通过（含高危缺陷修复复验自动升级 verified、finish 门禁、审计 checkpoint 签署后沙箱 achieved，exit 0）；仅作模拟演练证据，仍需真实团队试点。",
+          "ref": ".project-memory/evidence/G-PM-1.3-EXTERNAL-STEPS-SIMULATION.json"
+        }
+      ],
+      "id": "C4",
+      "required": true,
+      "statement": "至少完成一轮真实团队试点，执行、独立复核、Goal 证据登记和 finish --verification 全链路通过。"
+    },
+    {
+      "evidence": [],
+      "id": "C5",
+      "required": true,
+      "statement": "试点反馈形成缺陷或改进记录，所有高严重度问题有关闭或明确的人工处理结论。"
+    }
+  ],
+  "title": "Project Memory 1.3.0 发布与真实试点",
+  "updated_at": "2026-12-05T07:00:10+00:00"
+}

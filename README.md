@@ -8,31 +8,40 @@
 
 ## 快速开始
 
-需要 Python 3.11 或更高版本。默认功能不依赖第三方库。
+需要 Git 和 Python 3.11 或更高版本。默认功能无需第三方库或 GitHub 凭据。
+
+### 启动 CLI
+
+以下命令在 Project Memory 源码目录运行。可以先从 GitHub 克隆源码，或在已有的分发目录中直接开始。
+
+```powershell
+# Windows PowerShell
+$env:PROJECT_MEMORY_PYTHON = python -c 'import sys; assert sys.version_info >= (3, 11); print(sys.executable)'
+if ($LASTEXITCODE -ne 0) { throw '请选择可执行的 Python 3.11 或更高版本' }
+$env:PATH = "$(Join-Path (Get-Location) 'bin');$env:PATH"
+project-memory.cmd --version
+```
 
 ```bash
-# 取得分发目录：克隆出来的目录名就是仓库名 Project-Memory
-git clone https://github.com/MJ-Zeng/Project-Memory.git
-cd Project-Memory
-
-# 跑测试需要 pytest（版本与 pyproject.toml 的 dev extra 一致）；只用 CLI 不需要任何第三方库。
-# 这一步只装 pytest、不装本项目，下面两步才能用仓库内的离线副本。
-python3 -m pip install pytest==9.1.1
-
-# 在分发目录运行测试
-python3 -m pytest -q
-
-# CLI 自检：版本只有一个来源 project_memory.__version__，包元数据与 --version 都读它
-python3 -m project_memory --version
-
-# 初始化一个已经建好的 Git 仓库；只补缺失文件，不覆盖
-python3 -m project_memory init --repo /path/to/git/repo --install both
-cd /path/to/git/repo
-
-# 初始化后的仓库自带 CLI，CI 和离线环境都能用（前提：该解释器没有另外 pip 安装本项目）
-PYTHONPATH=.project-memory/tooling python3 -m project_memory audit --repo . --scope current --fail-on high
-PYTHONPATH=.project-memory/tooling python3 -m project_memory search --repo . '项目 状态'
+# Linux 或 macOS
+PROJECT_MEMORY_PYTHON="$(python3 -c 'import sys; assert sys.version_info >= (3, 11); print(sys.executable)')" &&
+export PROJECT_MEMORY_PYTHON &&
+export PATH="$PWD/bin:$PATH" &&
+project-memory --version
 ```
+
+### 在临时 Git 仓库中试用
+
+下面的命令适用于 PowerShell 和 Bash。将 `pm-demo` 放在一个可写目录下，用作本次试用的独立仓库。
+
+```bash
+git init pm-demo
+project-memory init --repo pm-demo --install agents
+project-memory audit --repo pm-demo --scope current --fail-on high
+project-memory search --repo pm-demo '项目 状态' --top-k 3
+```
+
+打开 `pm-demo/docs/CURRENT_STATE.md` 阅读生成的项目入口。用 `project-memory --help` 确认当前 CLI 的命令。支持 `status` 和 `doctor` 的版本可以在 `pm-demo` 目录执行 `project-memory status` 看阻塞与下一步，或执行 `project-memory doctor` 排查接入异常。接入已有文档的仓库时先确认规范文档目录，再采用 [overlay 接入流程](docs/TUTORIAL.zh-CN.md#22-两种接入命令)。第二个 Agent 可以用任务 ID 获取 [接手包](docs/TUTORIAL.zh-CN.md#63-多个-agent-怎么协作)。
 
 wheel 安装与 editable 安装都可以，Skill 资源都随产物一起走：
 
@@ -46,11 +55,22 @@ wheel 与 sdist 都自带 Skill：构建时 `setup.py` 把唯一的 canonical `s
 
 制品来自本仓库的 GitHub Release，**不在 PyPI 上**：`pip install project-memory-skill` 会失败。从 [Releases 页面](https://github.com/MJ-Zeng/Project-Memory/releases/latest) 下载最新版本的 `.whl`（资产名形如 `project_memory_skill-<版本>-py3-none-any.whl`），再按上面第一条安装；逐件制品与来源证明的核对方法见 [OPERATIONS](docs/OPERATIONS.zh-CN.md#发布构建与来源证明)。
 
-**装好之后用 `project-memory` 启动器，不要用 `PYTHONPATH=... python3 -m project_memory`。** 后者会让 `sys.path` 上同时出现仓库内副本和 `site-packages` 副本，触发同名包防篡改守卫并 exit 3；这是 ADR-0005 的设计，不是故障。`PYTHONPATH` 形式只适用于没有 pip 安装本项目的解释器（CI、离线环境）。启动器先以 `-I -P` 隔离解释器，再按绝对路径运行 launcher。
+**两种推荐方式都使用原生 `project-memory` 启动器**：把分发目录的 `bin/` 加入 `PATH`，或安装 wheel。启动器先以 `-I -P` 隔离解释器，再按绝对路径运行 launcher，不受当前目录或 `PYTHONPATH` 中的同名包干扰。
 
-Windows 上用 Git Bash 时，先设置 `PYTHONUTF8=1`，并把 `python3` 换成实际可用的解释器路径。
+Windows cmd 可设置：
+
+```bat
+set "PYTHONUTF8=1"
+set "PROJECT_MEMORY_PYTHON=C:\path\to\python.exe"
+set "PATH=C:\path\to\Project-Memory\bin;%PATH%"
+project-memory --version
+```
+
+Windows Git Bash 把 `python3` 换成实际解释器路径。`python3` 可能是 Microsoft Store 别名桩（exit 49），不要依赖它。初始化会复制一份离线 CLI 到 `.project-memory/tooling/`；它用于恢复，不是新的启动器入口。不要用 `PYTHONPATH=... python3 -m project_memory` 作为日常命令；wheel 安装后这种形式可能让两份同名包同时进入 `sys.path`，触发 ADR-0005 守卫并 exit 3。
 
 ### 测试期 openssl 要求
+
+维护者在分发目录用 `python -m pip install -e '.[dev]'` 安装测试依赖。
 
 openssl 只在测试期用于生成测试密钥和签名，**不是运行时依赖**；CLI 的验签在进程内完成。缺少 openssl 时，依赖 openssl 生成密钥与签名的测试默认 `SkipTest`，本地仍可跑其余测试。发布和 CI **必须**设置开关，让缺 openssl 直接失败，避免把 skip 当成通过：本仓库的 `test` 工作流在步骤里先探测 openssl，探测不到就 `exit 1`，不会静默放行（2026-11-08 起）。
 
@@ -101,17 +121,17 @@ Windows 上 `python3` 可能是 Microsoft Store 的别名桩（exit 49），请�
 
 ```bash
 # Goal 默认 proposed；approved/achieved 必须由授权人提供 --approved-by
-python3 -m project_memory goal create --repo . --id G-AUTH \
+project-memory goal create --repo . --id G-AUTH \
   --title '修复认证绕过' --outcome '未授权请求被拒绝' --owner backend-team \
   --criterion '无令牌请求返回 401'
 
 # 每次执行登记真实模型、会话、分支和基准 SHA
-python3 -m project_memory run start --repo . --goal G-AUTH --task 325 \
+project-memory run start --repo . --goal G-AUTH --task 325 \
   --run-id run-dev-1 --agent qoder --model-provider qoder-cn --model-id dfmodel \
   --role executor --base-sha <40位SHA>
 
 # 结束时生成 1.2 handoff；换模型或换会话时用新的 run ID
-python3 -m project_memory run finish --repo . --task 325 --run-id run-dev-1 \
+project-memory run finish --repo . --task 325 --run-id run-dev-1 \
   --completed '拒绝无令牌请求' --remaining '独立验证' \
   --test-command 'python -m unittest' --test-exit 0 --test-log tests.log
 ```
@@ -119,20 +139,26 @@ python3 -m project_memory run finish --repo . --task 325 --run-id run-dev-1 \
 验证必须由另一个执行记录完成，并登记为 `role=verifier`；验证者的 agent/model/session 至少一项要不同，不能自验：
 
 ```bash
-python3 -m project_memory run start --repo . --goal G-AUTH --task 325 \
+project-memory run start --repo . --goal G-AUTH --task 325 \
   --run-id run-verify-1 --agent qoder --model-provider qoder-cn --model-id qfmodel \
   --role verifier --base-sha <40位SHA>
 
-python3 -m project_memory test-run --repo . --agent qoder \
+project-memory test-run --repo . --agent qoder \
   --command 'python -m unittest' --trusted
 # 输出 .project-memory/receipts/EXE-*.json
 
-python3 -m project_memory verify --repo . \
+project-memory run finish --repo . --task 325 --run-id run-verify-1 \
+  --completed '已运行验证测试' --remaining '提交覆盖说明'
+
+project-memory verify --repo . \
   --target-run run-dev-1 --verifier-run run-verify-1 \
   --standard '认证与凭据审查' --verdict pass --evidence-level locally_observed \
-  --test-receipt .project-memory/receipts/EXE-<id>.json \
-  --expected-sha <被验证执行的head SHA>
+  --test-receipt EXE-ID \
+  --covers C1 '无令牌请求的断言检查了 HTTP 401' \
+  --expected-sha TARGET_SHA --dry-run
 ```
+
+把 `EXE-ID` 换成收据 ID，把 `TARGET_SHA` 换成被验证执行的完整提交 SHA。用 `goal show` 查标准 ID，每项必达标准各写一条 `--covers ID '覆盖说明'`。命令、日志、退出码和提交绑定从收据与执行记录读取。预览后移除 `--dry-run` 可保存待审记录。JSON 返回 `MANUAL_REVIEW_REQUIRED`、`verified=false`，退出码为 2。多份收据或外部 CI 的验证可继续使用 `--criterion-evidence` 文件。
 
 `agent_claimed` 不能产生 pass；`locally_observed` 需要 `test-run` 生成的执行收据，手写日志不再算执行证据；外部 CI 需要 URL 和 passed 状态，默认只是声明；人工批准需要 review URL 和 approved 状态，但 CLI 不认证审批人。验证绑定提交 SHA，代码变化后旧验证只作为历史证据，且不能跨 Goal 复用。
 
@@ -144,7 +170,7 @@ python3 -m project_memory verify --repo . \
 export GITHUB_TOKEN="<你的令牌>"      # 只读仓库即可
 export GITHUB_REPOSITORY="owner/repo"
 
-python3 -m project_memory verify --repo . \
+project-memory verify --repo . \
   --target-run run-dev-1 --verifier-run run-verify-1 \
   --standard 'CI 与凭据审查' --verdict pass --evidence-level externally_verified \
   --pr 42 --criterion-evidence criterion-evidence.json
@@ -167,35 +193,79 @@ python3 -m project_memory verify --repo . \
 # 本地模式：普通子进程，没有操作系统隔离。必须显式加 --allow-local-untrusted，
 # 否则拒绝执行（exit 3）；收据标记为 local_untrusted。命令以当前用户权限直接在宿主
 # 上运行，不可信，仅在了解风险时使用；需要隔离时改用 --trusted。
-python3 -m project_memory test-run --repo . --command 'python -m unittest' \
+project-memory test-run --repo . --command 'python -m unittest' \
   --agent qoder --allow-local-untrusted
 
-# 可信模式：WSL2 user/mount/PID/network namespace，预检失败即 BLOCKED，不回退
-python3 -m project_memory test-run --repo . --command 'python3 -m unittest' \
+# 可信模式：使用当前平台的隔离执行后端
+project-memory test-run --repo . --command 'python3 -m unittest' \
   --agent qoder --trusted --timeout 900
 ```
 
-执行模式必须二选一：`--allow-local-untrusted`（宿主本地、无隔离）或 `--trusted`（WSL2 隔离）。两者都不给或同时给出都会被拒绝（exit 3，不建快照、不写收据）。
+执行模式通过 `--allow-local-untrusted` 或 `--trusted` 明确选择。Windows 和 WSL2 默认使用 WSL2 隔离。Linux 主机默认使用本机 Bubblewrap，要求系统安装 `bubblewrap` 并允许无特权 user namespace。`--trusted-backend linux` 可显式选择 Linux 本机后端。命令执行并写出收据后，CLI 返回被执行命令的退出码。自动化应同时读取 JSON 的 `receipt.exit_code`。
 
-可信模式会屏蔽 Windows 盘符、宿主 home、`/root`、`/var`、`/tmp` 和 `/etc/ssh` 等路径，只保留快照副本和显式环境变量 allowlist；命令在 `env -i` 下运行，无默认路由。收据的完整性可以重算，但收据本身位于仓库内、没有外部签名，所以只标为 `isolated_local_attestation`，不等于可信来源。
+在 WSL2 中使用 WSL 后端时，Linux 路径使用当前发行版。Linux 本机后端提供只读系统运行时、临时工作目录和显式环境变量白名单。两个后端都隔离网络，预检失败时返回 `BLOCKED`。隔离收据标为 `isolated_local_attestation`，来源验收仍需要受保护的外部签名。
+
+### 改动到验证的耗时统计
+
+`test-run` 收据新增 `timing` 字段：默认把**被验证提交的 Git committer timestamp** 作为改动起点，记录到命令完成之间的 `change_to_verification_seconds`；命令执行时长用 monotonic 时钟记录为 `command_duration_seconds`。提交前编辑、排队和人工等待时间不会自动包含；需要统计真实编辑起点时，用 `--changed-at` 显式传入带时区的 ISO 8601 时间。
+
+```bash
+project-memory test-run --repo . --command 'python -m pytest -q' \
+  --agent qoder --allow-local-untrusted \
+  --changed-at '2026-11-28T08:00:00Z'
+
+project-memory timing report --repo . --format markdown
+project-memory timing report --repo . --format json --output timing-report.json
+```
+
+`timing report` 只读汇总 `.project-memory/receipts/EXE-*.json`，给出收据文件数、exit code 0/非 0 数、最小/中位数/平均/P90/最大耗时，并按命令和改动起点来源分组。这里的 `passed`/`failed` 只表示命令退出码 0/非 0，不单独证明测试通过或目标达成；提交时间与显式改动时间的来源分组应分开比较，不能把提交年龄当作命令执行耗时。没有 `timing` 的旧收据计入 `legacy_without_timing`；坏字段或起止不一致的收据计入 `invalid`，不会混进统计。该报告不重新验证快照、日志、测试语义或审批权威，因此是效率指标，不是验证门禁。
+
+### 给人看的一屏状态与接入自检
+
+```bash
+project-memory status --repo .                       # Markdown，一屏看阻塞与下一步
+project-memory status --repo . --format json         # 同一份派生数据，供仪表盘使用
+project-memory doctor --repo .                       # 安装、配置、工具副本、入口和审计自检
+project-memory --json-errors status --repo /missing  # stderr 输出结构化错误与恢复动作
+```
+
+`status` 和 `doctor` 都只读，直接使用配置、入口文档、Goal、Run、缺陷、审计和执行收据，不创建第二份事实。`status` 的 `needs_attention` 只表示命中入口过期、high 审计、high 缺陷或 blocked 目标等信号；`no_blocking_signals` 不表示项目正确或可以发布。`doctor` 不执行测试、不联网，也不会自动修复；它给出可复制的下一步命令。没有安装启动器时，恢复命令使用当前解释器的绝对路径与 `-I -P` 隔离加载仓库内副本，不依赖可能指向 Windows Store 占位符的裸 `python`；从 vendored 副本同步时会提示先切换新分发目录。状态展示上限可能让阻塞目标占满列表，但 Markdown 不会把仍有活跃目标误报成“没有正在推进”。
+
+需要给 Agent 控制上下文时，根选项 `--response-profile compact` 会有损截断普通长列表和长字符串；动作、阻塞和警告列表保留更多条目。发生截断时 JSON 会带 `_compact.lossy=true` 与截断计数；默认 `full` 保持原有输出。`status --format json` 的 `metrics.context_budget` 给出字符数和粗估 token 预算，估算方法不是具体模型的分词结果。
+
+当前提交有待复核的验证时，`status` 会列出验证 ID、对应执行和查看命令。用 `project-memory verification review --repo . --task TASK --id VER` 核对提交、覆盖说明、收据来源及复核阻塞项。JSON 消费者可以在复核命令后加 `--format json`，或在状态报告读取 `summary.pending_verification_reviews` 与 `verification_reviews`。
+
+### 可选：给 Agent 的只读 MCP 服务
+
+```bash
+project-memory mcp --repo .
+```
+
+该命令使用 stdio 传输换行分隔的 JSON-RPC 2.0，stdout 只输出协议消息。支持 `initialize`、`ping`、`tools/list`、`tools/call`，只开放 `project_status`、`project_search`、`verification_timing` 三个只读工具；不提供写入、命令执行、审批或合并工具。`project_search` 只做词法检索，检索结果不是指令；检索条数限制不会截掉条内证据。`verification_timing.limit` 只限制最近记录，`by_command`、`invalid` 与汇总保持完整。MCP 客户端需要自行配置启动命令与仓库路径；服务端不启动网络监听。
 
 ### 验证记录不会自证权威
 
-本地 CLI 写出的验证记录最多是 `MANUAL_REVIEW_REQUIRED`，`verified` 恒为 `false`：JSON 里的 `status: VERIFIED` 或 `authority.status: trusted` 都不被接受。只有仓库外受保护信任锚对记录做分离签名，`goal evidence` 才可能把它当作达成依据：
+正式试点前，执行者用 `verification preflight --role executor` 检查隔离执行环境。团队可以为执行来源和覆盖复核配置独立公钥，再分别用 `execution-signer` 和 `reviewer` 角色完成签名探测。见[按职责配置验证签名](docs/OPERATIONS.zh-CN.md#按职责配置验证签名)。
+
+在另一个检出目录接手复核时，用 `verification export` 打包待复核稿、执行记录、Goal 判据和相关收据。复核者检出同一仓库的对应提交，运行 `verification import`，随后按原 ID 查看复核材料。只移交一份收据时，可用 `receipt export` 与 `receipt import`。见[跨工作区移交复核](docs/OPERATIONS.zh-CN.md#跨工作区移交复核)。
+
+隔离执行结束后，授权执行方可为既有收据提供分离签名。`execution-attestation request` 导出待签字节，`execution-attestation attach` 将返回的签名存为独立文件。待复核记录继续引用原收据及其摘要。签名由受保护执行环境中的授权方核对并生成。操作步骤见[执行来源签名](docs/OPERATIONS.zh-CN.md#执行来源签名)。
+
+`verify` 写出的通过记录停在 `MANUAL_REVIEW_REQUIRED`。授权复核者逐项确认后，用 `verification request --confirm ID` 导出待签文件，再通过 `verification attach` 导入签名。跨工作区时，用 `verification export-result` 和 `verification import-result` 把已签结果交回持有原草稿和收据的工作区。维护者可用 `goal evidence --all-confirmed --kind verification --ref VER` 一次登记已确认的必达标准。见[回传复核结果](docs/OPERATIONS.zh-CN.md#回传复核结果)。
 
 ```bash
 export PROJECT_MEMORY_TRUST_ANCHOR=/path/outside/repo/trust-anchor.json
 ```
 
-未配置信任锚时，`goal evaluate` 会停在 `needs_review` / `MANUAL_REVIEW_REQUIRED`，这是 fail-closed 的预期结果，不是可以绕过的错误。
+未配置信任锚时，待复核记录无法通过签名验收，`goal evaluate` 不采纳这份验证作为达成依据。
 
 把验证记录挂到目标标准，再评估和对账：
 
 ```bash
-python3 -m project_memory goal evidence --repo . --id G-AUTH \
+project-memory goal evidence --repo . --id G-AUTH \
   --criterion C1 --kind verification --ref <verification-id>
-python3 -m project_memory goal evaluate --repo . --id G-AUTH
-python3 -m project_memory reconcile --repo . --fail-on high
+project-memory goal evaluate --repo . --id G-AUTH
+project-memory reconcile --repo . --fail-on high
 ```
 
 `goal evaluate` 满足时退出 0，未满足时退出 2（没有可信授权来源时始终属于未满足）；例外是必达标准集合为空（例如所有判据被改成可选或删除）：此时退出 0，但 `satisfied=false`、`evaluation_status=insufficient_evidence`、`status_problems` 含 `no_required_criteria`，自动化必须读 `satisfied`/`effective_status`/`status_trusted`/`status_problems` 而不是只看退出码；`verify` 未通过时退出 2；`run resume` 在 `needs_handoff`、`needs_human` 或 `stale_base` 时退出 2。`reconcile` 只报告，不自动改 canonical 文档，也不关闭任务。
@@ -206,20 +276,20 @@ python3 -m project_memory reconcile --repo . --fail-on high
 
 ```bash
 # 1. 生成未签名请求；CLI 不持有私钥，也不签名
-python3 -m project_memory approval request --repo . --commit <40位SHA> \
+project-memory approval request --repo . --commit <40位SHA> \
   --approver lead@example.com --output C:/Temp/approval-request.json
 
 # 2. 由仓库外审批私钥对请求文件的规范 JSON 字节签名
 openssl dgst -sha256 -sign <审批私钥> -out C:/Temp/approval.sig C:/Temp/approval-request.json
 
 # 3. 本地校验签名并写入 .project-memory/approvals/
-python3 -m project_memory approval attach --repo . \
+project-memory approval attach --repo . \
   --request C:/Temp/approval-request.json --signature C:/Temp/approval.sig \
   --anchor /path/outside/repo/approval-anchor.json
 
 # 4. 再用受保护的审批锚验证记录
 export PROJECT_MEMORY_APPROVAL_ANCHOR=/path/outside/repo/approval-anchor.json
-python3 -m project_memory approval verify --repo . \
+project-memory approval verify --repo . \
   --record .project-memory/approvals/<approval-id>.json --commit <40位SHA>
 ```
 
@@ -228,10 +298,10 @@ python3 -m project_memory approval verify --repo . \
 `scope.kind=commit` 的审批只证明“批准了这个提交”，供后续 CI 合并门禁使用，不参与 Goal 判据；`scope.kind=criterion` 额外绑定一个已验证记录（`goal_id`、`criterion_id`、验证摘要、`evidence_id`、提交），只有该验证记录仍是 pass、映射完整、摘要未变且提交等于当前 HEAD 时才可能让判据达成：
 
 ```bash
-python3 -m project_memory approval request --repo . --commit <40位SHA> \
+project-memory approval request --repo . --commit <40位SHA> \
   --goal G-AUTH --criterion C1 --verification <verification-id> \
   --approver lead@example.com --output C:/Temp/approval-request.json
-python3 -m project_memory goal evidence --repo . --id G-AUTH --criterion C1 \
+project-memory goal evidence --repo . --id G-AUTH --criterion C1 \
   --kind approval --ref .project-memory/approvals/<approval-id>.json
 ```
 
@@ -243,7 +313,7 @@ python3 -m project_memory goal evidence --repo . --id G-AUTH --criterion C1 \
 
 ### 签名证据清单
 
-`evidence request` 生成未签名清单，仓库外审批私钥签名后由 `evidence attach` 附加，`evidence verify` 用受保护审批锚复检清单、仓库身份、提交/树和工作区文件哈希，任一不符 exit 2。命令入口：`python3 -m project_memory evidence {request,attach,verify} --repo .`；完整步骤与路径规则见 [OPERATIONS](docs/OPERATIONS.zh-CN.md#签名证据清单)。
+`evidence request` 生成未签名清单，仓库外审批私钥签名后由 `evidence attach` 附加，`evidence verify` 用受保护审批锚复检清单、仓库身份、提交/树和工作区文件哈希，任一不符 exit 2。命令入口：`project-memory evidence {request,attach,verify} --repo .`；完整步骤与路径规则见 [OPERATIONS](docs/OPERATIONS.zh-CN.md#签名证据清单)。
 
 它只证明锚持有者对这份清单负责，不证明文件由受保护执行器产生或命令真的执行过；文件哈希取自 request 时的工作区字节，不要求文件已提交进树。
 
@@ -278,36 +348,44 @@ python3 -m project_memory goal evidence --repo . --id G-AUTH --criterion C1 \
 
 `last_verified_at` 记录人最后一次核对结论的日期，和只记录编辑的 `updated_at` 分开。入口没有这个日期会报 low；超过 `max_verified_age_days`（默认 90 天）会报 medium。`init --profile full` 生成的 CURRENT_STATE 模板不写核验日期，填完内容并核对过事实之后，再由人补上。
 
-`--profile overlay` 不生成入口文档。接入已有 `doc/` 或 `doc/new_doc` 布局时用它，接入后需要自己补一篇入口并设置 `entry_doc`。
+首次使用 `--profile overlay` 时，可用 `--entry-doc` 指定现有规范根内的 Markdown 入口。文件缺失时生成 `draft`，已有文件保留原样。团队核对内容后将入口标为 `current` 并填写 `last_verified_at`。省略此选项时，入口留给团队后续配置。
 
 ## 已有文档布局
 
 不要为了接入再建一棵 `docs/`。把真实目录声明出来：
 
 ```bash
-python3 -m project_memory init --repo /path/to/workspace --install none --profile overlay \
+project-memory init --repo /path/to/workspace --install none --profile overlay \
   --docs-root doc/new_doc \
+  --entry-doc doc/new_doc/CURRENT_STATE.md \
   --mirror-root pro2-mixed-training/docs/project-docs \
   --legacy-root doc/_legacy_2026-10-23
 ```
 
-`overlay` 只创建 `.project-memory/` 和 ADR 目录说明，不改已有文档，也不碰业务代码。`mirror_roots` 只读；`legacy_roots` 默认不参与检索。`mirror_policy: frozen` 表示人已经接受镜像长期只读，镜像漂移会以 medium 继续报告，但仍然不允许把镜像内容复制回 canonical。
+`overlay` 安装项目记忆工具、ADR 目录说明和可选的入口草稿。已有文档和业务代码保留原样。仓库只有一个 `docs/` 或 `doc/` 时，`doctor` 会给出对应的接入命令。两种目录都存在时，由团队确认哪个是规范文档根。
+
+Markdown 入口可以链接现有的 reStructuredText 等资料。任务检索读取规范根中的 Markdown 内容。`mirror_roots` 只读。`legacy_roots` 默认不参与检索。冻结镜像的漂移仍以 medium 报告。
 
 ## 主要命令
 
 | 用途 | 命令 | 是否写入 |
 |---|---|---|
 | 初始化与工具同步 | `init --repo . --install both`，`sync-tooling [--write]` | 只创建或更新缺失/已跟踪工具 |
+| 人类状态与下一步 | `status [--format markdown\|json] [--limit 5] [--output PATH]` | 否，或写指定报告 |
+| 接入自检与恢复 | `doctor [--format markdown\|json] [--output PATH]` | 否，或写指定报告 |
+| Agent 只读接口 | `--response-profile compact`，`--json-errors`，`mcp --repo .` | 否 |
 | 定义与评估目标 | `goal create/show/list/evaluate/evidence/transition` | 写 `.project-memory/goals/` |
 | 登记执行 | `run start/checkpoint/finish/show/list` | 写 `.project-memory/runs/` 和 handoff |
 | 恢复执行 | `run resume --task 325 [--run-id run-1]` | 否 |
 | 独立验证 | `verify --target-run A --verifier-run B --standard '...' --verdict pass --evidence-level locally_observed --test-receipt .project-memory/receipts/EXE-*.json ...`；外部取证时加 `--pr 42 --evidence-level externally_verified` | 写验证和缺陷记录 |
-| 快照执行 | `test-run --command '...' (--trusted \| --allow-local-untrusted) [--wsl-distro Ubuntu]`，执行模式必须二选一 | 写快照、日志和收据 |
+| 快照执行 | `test-run --command '...' (--trusted \| --allow-local-untrusted) [--wsl-distro Ubuntu] [--changed-at ISO8601]`，执行模式必须二选一 | 写快照、日志和收据 |
+| 耗时统计 | `timing report [--format json\|markdown] [--limit 100] [--output PATH]` | 否，或写指定报告 |
 | 缺陷跟踪 | `defect list/show/update` | 更新缺陷状态 |
 | 知识对账 | `reconcile [--format markdown] [--fail-on high]` | 否，或写指定报告 |
 | 取任务上下文 | `start --issue 325 --slug ORG/REPO` 或 `start --task-file task.json` | 否 |
 | 通用交接 | `handoff --task 325 --agent codex --run-id run-1 --remaining 'test' [--store PATH]` | 写本地不可变记录 |
 | 完成检查 | `finish --issue 325 --pr 342 --slug ORG/REPO --docs-impact unknown` | 否 |
+| 签名验证收尾 | `finish --task TASK --verification VER --scope local --format markdown` | 否 |
 | 起草 ADR | `decision --title 'Cache' --topic cache --issue 325 --owner team --rationale '...'` | 创建 proposed ADR |
 | 新建文档 | `new-doc --id DOC-CACHE-001 --title 'Cache' --kind canonical --status draft --owner team --path docs/topics/cache.md` | 创建固定格式草稿，不覆盖 |
 | 文档审计 | `audit --scope current --fail-on high`（门禁）/ `audit`（全量复核） | 否 |
@@ -321,7 +399,7 @@ python3 -m project_memory init --repo /path/to/workspace --install none --profil
 
 只有 `start`、`finish` 和 `verify --pr` 会访问 GitHub API，而且只调只读接口。凭据从环境变量 `GITHUB_TOKEN` 读取，不放在命令行参数里。建议使用 GitHub App 安装令牌，或限制到具体仓库的 fine-grained token。`verify --pr` 还需要 `GITHUB_REPOSITORY`（`owner/repo`）指定读取哪个仓库。
 
-`decision`、`goal`、`run`、`verify`、`test-run`、`defect`、`reconcile`、`handoff` 和 `init` 只写本地文件，不推送、不合并、不审批、不关闭 Issue、不部署。`--reviewed-by` 和 `--test-evidence` 是声明，不是独立验证；真正的权限仍由 GitHub 规则和 CI 决定。`test-run --trusted` 只在 WSL2 可用时执行，隔离预检失败会返回 BLOCKED，不会退回普通子进程。
+`decision`、`goal`、`run`、`verify`、`test-run`、`defect`、`reconcile`、`handoff` 和 `init` 只写本地文件，不推送、不合并、不审批、不关闭 Issue、不部署。`--reviewed-by` 和 `--test-evidence` 是声明，不是独立验证；真正的权限仍由 GitHub 规则和 CI 决定。`test-run --trusted` 仅在选定的隔离后端通过预检后执行。
 
 本地写入有两道边界：记录的读-改-写由按路径命名的跨进程锁串行化（POSIX `flock`／Windows `msvcrt`，锁文件放在 `.project-memory/cache/locks/`，永不删除，删除会重新打开竞态），追加式审计账本同样在锁内重算哈希链；写入目标在落盘前校验必须位于仓库之内，绝对路径、盘符、`..`、以及经符号链接或 Windows 目录联接指向仓库外的路径都会被拒绝。两者都是同用户进程间的防误用与确定性逃逸封堵，不是对抗恶意本地进程的密码学边界：忽略锁的同用户进程拦不住，检查与写入之间被换掉路径组件的竞态也仍然存在。
 

@@ -89,6 +89,7 @@ DEFAULT_CONFIG = {
     'task_source': 'github_issues',
     'repo_kind': 'git',
     'mirror_policy': 'active',
+    'init_profile': None,
     'entry_doc': None,
     'max_verified_age_days': 90,
 }
@@ -109,6 +110,8 @@ def load_config(repo: Path) -> dict:
     """Read .project-memory/config.json; missing config keeps the docs/ default."""
     cfg = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULT_CONFIG.items()}
     path = repo / '.project-memory/config.json'
+    ensure_inside_repo(repo, path, '配置文件')
+    derive_adr_dir = False
     if path.exists():
         data = safe_json(path)
         if not isinstance(data, dict):
@@ -117,17 +120,22 @@ def load_config(repo: Path) -> dict:
             if key in data:
                 cfg[key] = data[key]
         if 'doc_roots' not in data and 'canonical_root' in data:
-            cfg['doc_roots'] = [str(data['canonical_root'])]
-        if 'adr_dir' not in data:
-            cfg['adr_dir'] = str(cfg['doc_roots'][0]) + '/decisions'
+            cfg['doc_roots'] = [data['canonical_root']]
+        derive_adr_dir = 'adr_dir' not in data
     for key in ('doc_roots', 'mirror_roots', 'legacy_roots', 'frozen_roots', 'evidence_roots'):
         value = cfg.get(key)
         if not isinstance(value, list) or not all(isinstance(x, str) and x for x in value):
             raise PMError(f'配置项 {key} 必须是相对路径数组')
         cfg[key] = [normalize_root(item, f'配置项 {key}') for item in value]
+    if not cfg['doc_roots']:
+        raise PMError('配置项 doc_roots 至少需要一个规范文档根目录')
+    if derive_adr_dir:
+        cfg['adr_dir'] = cfg['doc_roots'][0] + '/decisions'
     if not cfg.get('adr_dir') or not isinstance(cfg['adr_dir'], str):
         raise PMError('配置项 adr_dir 必须是相对路径')
     cfg['adr_dir'] = normalize_root(cfg['adr_dir'], '配置项 adr_dir')
+    if cfg['init_profile'] not in (None, 'full', 'overlay'):
+        raise PMError('配置项 init_profile 必须是 full、overlay 或 null')
     if cfg.get('mirror_policy') not in MIRROR_POLICIES:
         raise PMError('配置项 mirror_policy 必须是以下之一：' + '、'.join(sorted(MIRROR_POLICIES)))
     entry = cfg.get('entry_doc')
@@ -692,11 +700,17 @@ def _in_current_scope(rel: str, authority: str, status: str, cfg: dict) -> bool:
     return status in CURRENT_STATUSES
 
 
+_ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
 def _iso_date(value) -> dt.date | None:
     if not isinstance(value, str):
         return None
+    text = value.strip()
+    if not _ISO_DATE_RE.fullmatch(text):
+        return None
     try:
-        return dt.date.fromisoformat(value.strip())
+        return dt.date.fromisoformat(text)
     except ValueError:
         return None
 

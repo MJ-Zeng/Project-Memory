@@ -6,21 +6,24 @@ restore the forgery path.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 from project_memory import execution
 from project_memory.common import PMError, git_sha
-from project_memory.coordination import (add_goal_evidence, create_goal, evaluate_goal,
-                                         finish_run, goal_show, iter_verifications,
-                                         load_goal, reconcile, resume_run, start_run,
-                                         transition_goal, verify_run)
+from project_memory.coordination import (add_goal_evidence, checkpoint_run, create_goal,
+                                         evaluate_goal, finish_run, goal_show,
+                                         iter_verifications, load_goal, reconcile,
+                                         resume_run, start_run, transition_goal, verify_run)
 from project_memory.execution import create_snapshot, run_command, verify_receipt
 from project_memory.trusted_exec import DISABLE_ENV
+from project_memory.workflows import handoff
 
 CRITERION = '模块通过测试'
 
@@ -91,6 +94,112 @@ class SecurityRc3Test(unittest.TestCase):
         return verify_run(self.repo, 'run-target', 'run-verifier', 'acceptance', 'pass',
                           'locally_observed', test_receipt=out['path'],
                           criterion_evidence=self.mapping(out, goal=goal, task=task))
+
+    def test_checkpoint_and_handoff_reject_redirected_directories(self):
+        self.make_goal()
+        self.start()
+        with tempfile.TemporaryDirectory(prefix='pm-escape-') as other:
+            external = Path(other)
+            task_dir = self.repo / '.project-memory/runs/325'
+            saved = self.repo / '.project-memory/runs/325.saved'
+            task_dir.rename(saved)
+            try:
+                if os.name == 'nt':
+                    result = subprocess.run(['cmd', '/c', 'mklink', '/J', str(task_dir),
+                                             str(external)], capture_output=True)
+                    self.assertEqual(result.returncode, 0)
+                else:
+                    task_dir.symlink_to(external, target_is_directory=True)
+                with self.assertRaises(PMError):
+                    checkpoint_run(self.repo, '325', 'run-target', ['read'], ['write'])
+                self.assertEqual(list(external.iterdir()), [])
+            finally:
+                if os.name == 'nt':
+                    os.rmdir(task_dir)
+                else:
+                    task_dir.unlink(missing_ok=True)
+                saved.rename(task_dir)
+            handoffs = self.repo / '.project-memory/handoffs'
+            if os.name == 'nt':
+                result = subprocess.run(['cmd', '/c', 'mklink', '/J', str(handoffs),
+                                         str(external)], capture_output=True)
+                self.assertEqual(result.returncode, 0)
+            else:
+                handoffs.symlink_to(external, target_is_directory=True)
+            try:
+                with self.assertRaises(PMError):
+                    handoff(self.repo, '325', 'agent', 'run-escape', ['read'], ['write'], [], [])
+                self.assertEqual(list(external.iterdir()), [])
+            finally:
+                if os.name == 'nt':
+                    os.rmdir(handoffs)
+                else:
+                    handoffs.unlink(missing_ok=True)
+
+    def test_snapshot_refuses_hardlinked_outputs_without_touching_sentinels(self):
+        manifest = create_snapshot(self.repo, self.base)
+        base = self.repo / '.project-memory/snapshots' / manifest['snapshot_id']
+        shutil.rmtree(base / 'tree')
+        (base / 'manifest.json').unlink()
+        with tempfile.TemporaryDirectory(prefix='pm-hardlink-') as other:
+            external = Path(other)
+            archive_sentinel = external / 'archive.bin'
+            manifest_sentinel = external / 'manifest.bin'
+            archive_sentinel.write_bytes(b'archive-sentinel')
+            manifest_sentinel.write_bytes(b'manifest-sentinel')
+            os.link(archive_sentinel, base / 'commit.tar')
+            os.link(manifest_sentinel, base / 'manifest.json')
+            with self.assertRaises(PMError):
+                create_snapshot(self.repo, self.base)
+            self.assertEqual(archive_sentinel.read_bytes(), b'archive-sentinel')
+            self.assertEqual(manifest_sentinel.read_bytes(), b'manifest-sentinel')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows snapshot path regression')
+    def test_snapshot_reuses_a_tree_with_long_windows_paths(self):
+        name = 'component-' + 'x' * max(1, 218 - len(str(self.repo)))
+        relative = Path('deep') / name / 'proof.txt'
+        target = self.repo / relative
+        target.parent.mkdir(parents=True)
+        target.write_text('long path\n', encoding='utf-8')
+        self.git('add', '--', relative.as_posix())
+        self.git('commit', '-qm', 'deep source file')
+        commit = git_sha(self.repo)
+        snapshots = self.repo / '.project-memory/snapshots'
+        try:
+            manifest = create_snapshot(self.repo, commit)
+            member = snapshots / manifest['snapshot_id'] / 'tree' / relative
+            self.assertGreater(len(str(member)), 259)
+            self.assertIn(relative.as_posix(), manifest['files'])
+            self.assertEqual(create_snapshot(self.repo, commit), manifest)
+        finally:
+            shutil.rmtree(execution._snapshot_io_path(snapshots), ignore_errors=True)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows process-tree regression')
+    def test_timeout_terminates_windows_child_process_tree(self):
+        with tempfile.TemporaryDirectory(prefix='pm-timeout-') as other:
+            marker = Path(other) / 'survived.txt'
+            child = (f'import time,pathlib; time.sleep(4); '
+                     f'pathlib.Path({str(marker)!r}).write_text("survived")')
+            parent = (f'import subprocess,sys,time; '
+                      f'subprocess.Popen([sys.executable, "-c", {child!r}]); time.sleep(30)')
+            started = time.monotonic()
+            out = run_command(self.repo, [sys.executable, '-c', parent], self.base,
+                              executed_by='timeout-test', timeout=1)
+            self.assertEqual(out['receipt']['exit_code'], 124)
+            self.assertLess(time.monotonic() - started, 4)
+            time.sleep(5)
+            self.assertFalse(marker.exists())
+
+    def test_repeated_terminal_finish_is_idempotent(self):
+        self.make_goal()
+        self.start()
+        first = finish_run(self.repo, '325', 'run-target', ['implemented'], ['verify'],
+                           evidence=['receipt'], head_sha=self.base)
+        second = finish_run(self.repo, '325', 'run-target', ['implemented'], ['verify'],
+                            evidence=['receipt'], head_sha=self.base)
+        self.assertEqual(first['run']['revision'], second['run']['revision'])
+        self.assertEqual(second['run']['evidence'], ['receipt'])
+        self.assertEqual(first['handoff'], second['handoff'])
 
     # ------------------------------------------------------------ authority
 
@@ -361,7 +470,7 @@ class SecurityRc3Test(unittest.TestCase):
                 if (self.repo / '.project-memory/snapshots').is_dir() else set()
             with self.assertRaises(PMError) as ctx:
                 run_command(self.repo, ['python3', '-c', 'print(1)'], self.base,
-                            mode='trusted')
+                            mode='trusted', trusted_backend='wsl')
             self.assertIn('可信执行不可用', str(ctx.exception))
             after = set((self.repo / '.project-memory/receipts').glob('*.json')) \
                 if (self.repo / '.project-memory/receipts').is_dir() else set()

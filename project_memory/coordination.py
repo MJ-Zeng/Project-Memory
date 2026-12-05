@@ -10,7 +10,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from .common import (PMError, atomic_replace, git_sha_optional, json_text,
+from .common import (PMError, atomic_replace, ensure_inside_repo, git_sha_optional, json_text,
                      record_lock, relpath, safe_json, utc_now, validate_identifier, write_new)
 from .knowledge import (audit, iter_docs, load_config, load_doc, log_problem,
                         valid_http_url)
@@ -21,7 +21,7 @@ from .authority import (approval_authority, canonical_bytes, canonical_digest,
                         signed_record_authority, signed_record_payload,
                         untrusted_envelope, verification_authority,
                         verification_subject_digest)
-from .execution import (repo_identity, verify_execution_provenance,
+from .execution import (receipt_binding, repo_identity, verify_execution_provenance,
                         verify_receipt)
 from .gh import GitHubReader
 
@@ -81,6 +81,9 @@ APPROVAL_DIR_NAME = 'approvals'
 AUDIT_SCHEMA = '1.3'
 AUDIT_GENESIS = '0' * 64
 AUDIT_FILE = 'verification_attempts.jsonl'
+VERIFICATION_TRACKED_SCOPE = 'exclude_verification_audit'
+VERIFICATION_TRACKED_GOAL_SCOPE = 'exclude_audit_and_bound_goal'
+VERIFICATION_TRACKED_PATHSPEC = ('.', f':(top,exclude,literal).project-memory/audit/{AUDIT_FILE}')
 AUDIT_CHECKPOINT_FILE = 'head.json'
 AUDIT_REQUEST_FILE = 'head.request.json'
 AUDIT_MIGRATION_FILE = 'migration.json'
@@ -107,10 +110,10 @@ def _root(repo: Path, name: str) -> Path:
     return repo / '.project-memory' / name
 
 
-def _tracked_diff_sha256(repo: Path) -> str | None:
+def _tracked_diff_sha256(repo: Path, *pathspec: str) -> str | None:
     """Hash the tracked worktree diff (content, not just status letters)."""
     result = subprocess.run(
-        ['git', '-C', str(repo), 'diff', '--binary', '--no-color', 'HEAD', '--'],
+        ['git', '-C', str(repo), 'diff', '--binary', '--no-color', 'HEAD', '--', *pathspec],
         capture_output=True)
     if result.returncode != 0:
         return None
@@ -151,10 +154,41 @@ def _approval_path(repo: Path, approval_id: str) -> Path:
     return _approval_dir(repo) / (approval_id + '.json')
 
 
-def _json_files(path: Path):
+def _json_files(path: Path, repo: Path | None = None):
     if not path.is_dir():
         return []
-    return sorted(p for p in path.rglob('*.json') if p.is_file())
+    if repo is not None:
+        ensure_inside_repo(repo, path, '记录目录')
+    files = []
+    for candidate in sorted(path.rglob('*.json')):
+        if repo is not None:
+            ensure_inside_repo(repo, candidate, '记录文件')
+        if candidate.is_file():
+            files.append(candidate)
+    return files
+
+
+def _json_records(path: Path, repo: Path, exclude=None) -> list[dict]:
+    records = []
+    for file_path in _json_files(path, repo):
+        if exclude is not None and exclude(file_path):
+            continue
+        record = safe_json(file_path)
+        if not isinstance(record, dict):
+            raise PMError(f'记录必须是 JSON 对象：{file_path}')
+        records.append(record)
+    return records
+
+
+def _record_sort_key(record: dict, id_field: str) -> tuple[str, str]:
+    values = []
+    for field in ('created_at', id_field):
+        value = record.get(field)
+        if value is not None and not isinstance(value, str):
+            raise PMError(f'记录字段 {field} 必须是字符串', code='INVALID_RECORD_FIELD',
+                          next_command='修复对应 JSON 记录的字段类型后重试')
+        values.append(value or '')
+    return values[0], values[1]
 
 
 def _is_checkpoint_path(path: Path) -> bool:
@@ -178,7 +212,7 @@ def _diff(existing: dict, record: dict, keys) -> bool:
     return any(existing.get(k) != record.get(k) for k in keys)
 
 
-def _mutate(path: Path, mutator) -> dict:
+def _mutate(path: Path, mutator, *, skip_unchanged: bool = False) -> dict:
     """Optimistic update with a revision check; never silently overwrite a newer record.
 
     The cross-process lock covers load -> mutate -> re-check -> replace, so two
@@ -191,6 +225,8 @@ def _mutate(path: Path, mutator) -> dict:
             latest = _load(path)
             if latest.get('revision', 1) != current.get('revision', 1):
                 continue
+            if skip_unchanged and candidate == current:
+                return current
             candidate['revision'] = int(current.get('revision', 1)) + 1
             candidate['updated_at'] = utc_now()
             atomic_replace(path, json_text(candidate))
@@ -373,7 +409,7 @@ def create_goal(repo: Path, goal_id: str, title: str, background: str, outcome: 
 
 
 def iter_goals(repo: Path):
-    return [safe_json(p) for p in _json_files(_root(repo, 'goals'))]
+    return _json_records(_root(repo, 'goals'), repo)
 
 
 def load_goal(repo: Path, goal_id: str) -> dict:
@@ -385,8 +421,36 @@ def _valid_http_url(value: str | None) -> bool:
     return valid_http_url(value)
 
 
+EPHEMERAL_EVIDENCE_PREFIXES = (
+    '.pytest_cache/',
+    '.project-memory/cache/',
+    '.mypy_cache/',
+    '.ruff_cache/',
+    '.tox/',
+    '.nox/',
+)
+
+
 def _log_problem(repo: Path, ref: str | None) -> str | None:
     return log_problem(repo, ref)
+
+
+def _ephemeral_evidence_problem(repo: Path, ref: str | None) -> str | None:
+    """Reject disposable cache paths when registering persistent Goal test evidence."""
+    if not ref or _valid_http_url(ref):
+        return None
+    path = Path(ref)
+    if not path.is_absolute():
+        path = repo / path
+    try:
+        relative = path.resolve().relative_to(repo.resolve()).as_posix()
+    except ValueError:
+        return None
+    parts = relative.split('/')
+    if '__pycache__' in parts or any(relative.startswith(prefix) for prefix in EPHEMERAL_EVIDENCE_PREFIXES):
+        return (f'测试证据路径位于临时缓存目录（{relative}），跨工作树或干净检出不可复核；'
+                '请改用仓库内持久化证据路径（例如 .project-memory/evidence/）')
+    return None
 
 
 def _audit_dir(repo: Path) -> Path:
@@ -937,9 +1001,46 @@ def _external_ci_status(pr_number: int | None) -> tuple[dict | None, dict]:
     return status, info
 
 
+def _receipt_coverage_mapping(repo: Path, goal: dict, target: dict, verifier: dict,
+                              receipt_info: dict, claims: list[list[str]]) -> list[dict]:
+    required = {criterion['id']: criterion['statement']
+                for criterion in goal['success_criteria'] if criterion.get('required', True)}
+    explanations = {}
+    for criterion_id, claim in claims:
+        if criterion_id not in required:
+            raise PMError(f'--covers 标准 {criterion_id!r} 不是 Goal {goal["id"]} 的必达标准',
+                          code='INVALID_COVERAGE_CRITERION')
+        if criterion_id in explanations:
+            raise PMError(f'--covers 标准 {criterion_id!r} 重复', code='DUPLICATE_COVERAGE_CRITERION')
+        explanations[criterion_id] = _single_line(claim, '--covers 覆盖说明')
+
+    receipt = receipt_info['receipt']
+    repository_id = repo_identity(repo)['id']
+    return [{
+        'criterion_id': criterion_id,
+        'criterion_description': statement,
+        'goal_id': goal['id'],
+        'task_id': str(target['task']),
+        'target_repository': repository_id,
+        'target_commit_sha': receipt['commit_sha'],
+        'evidence_id': _now_id('EV-RCP', receipt['receipt_id'], criterion_id),
+        'evidence_source': 'test',
+        'evidence_command': receipt['command'],
+        'evidence_log': receipt['log_path'],
+        'evidence_exit_code': receipt['exit_code'],
+        'evidence_receipt': receipt_info['path'],
+        'execution_status': 'passed',
+        'coverage_claim': explanations[criterion_id],
+        'coverage_review_status': 'unconfirmed',
+        'independent_verifier': verifier['agent'],
+        'verification_result': 'pass',
+    } for criterion_id, statement in required.items() if criterion_id in explanations]
+
+
 def _criterion_evidence_entries(value, repo: Path, goal: dict, target: dict,
                                 verifier: dict, target_head: str | None,
-                                external_ci: dict | None = None) -> list[dict]:
+                                external_ci: dict | None = None,
+                                bound_receipt: dict | None = None) -> list[dict]:
     """Validate criterion-to-evidence mappings. Structural errors raise; semantic gaps are recorded."""
     if value is None:
         return []
@@ -948,9 +1049,14 @@ def _criterion_evidence_entries(value, repo: Path, goal: dict, target: dict,
     if not isinstance(value, list):
         raise PMError('criterion evidence 必须是数组，或包含 criteria 数组的对象')
     criteria = {c['id']: c for c in goal.get('success_criteria', [])}
+    bound_receipt_id = bound_receipt['receipt']['receipt_id'] if bound_receipt else None
     used = {}
     for record in iter_verifications(repo):
         for entry in record.get('criterion_evidence') or []:
+            if (bound_receipt_id and entry.get('receipt_id') == bound_receipt_id
+                    and record.get('goal_id') != goal['id']):
+                raise PMError(f'执行收据 {bound_receipt_id} 已被其他 Goal 使用',
+                              code='CROSS_GOAL_RECEIPT')
             evidence_id = entry.get('evidence_id')
             if evidence_id:
                 used.setdefault(evidence_id, set()).add(record.get('goal_id'))
@@ -1029,7 +1135,7 @@ def _criterion_evidence_entries(value, repo: Path, goal: dict, target: dict,
                 raise PMError('本地执行证据必须提供整数 evidence_exit_code')
             receipt_ref = _single_line(str(item.get('evidence_receipt') or ''),
                                        'evidence_receipt', required=True)
-            receipt_info = verify_receipt(
+            receipt_info = bound_receipt or verify_receipt(
                 repo, receipt_ref,
                 expected={'commit_sha': sha, 'command': command, 'exit_code': exit_code})
             if not receipt_info['valid']:
@@ -1047,12 +1153,12 @@ def _criterion_evidence_entries(value, repo: Path, goal: dict, target: dict,
                 raise PMError('执行收据退出码非 0，不能声明 pass')
         ci_url = _single_line(str(item.get('evidence_ci_url') or ''), 'evidence_ci_url',
                               required=source == 'ci')
-        ci_status = _single_line(str(item.get('evidence_ci_status') or ''), 'evidence_ci_status',
-                                 required=source == 'ci')
+        _single_line(str(item.get('evidence_ci_status') or ''), 'evidence_ci_status',
+                     required=source == 'ci')
         review_url = _single_line(str(item.get('evidence_review_url') or ''),
                                   'evidence_review_url', required=source == 'review')
-        review_state = _single_line(str(item.get('evidence_review_state') or ''),
-                                    'evidence_review_state', required=source == 'review')
+        _single_line(str(item.get('evidence_review_state') or ''), 'evidence_review_state',
+                     required=source == 'review')
         if ci_url and not _valid_http_url(ci_url):
             raise PMError('evidence_ci_url 必须是 http(s) 地址')
         if review_url and not _valid_http_url(review_url):
@@ -1242,14 +1348,73 @@ def _check_run_transition(run: dict, target: str):
         raise PMError(f'不允许的执行状态转换：{current} -> {target}')
 
 
-def _verification_current(repo: Path, verification: dict) -> bool:
+def _tracked_goal_digest(goal: dict) -> str:
+    bookkeeping = {'revision', 'created_at', 'updated_at', 'status', 'approved_by', 'approvals', 'history'}
+    definition = {key: value for key, value in goal.items() if key not in bookkeeping}
+    criteria = goal.get('success_criteria', [])
+    if not isinstance(criteria, list) or not all(isinstance(item, dict) for item in criteria):
+        raise PMError('受 Git 跟踪的 Goal 成功标准格式无效')
+    definition['success_criteria'] = [{key: value for key, value in item.items() if key != 'evidence'}
+                                      for item in criteria]
+    return canonical_digest(definition)
+
+
+def _exclude_tracked_goal(pathspec: tuple[str, ...], relative: str) -> tuple[str, ...]:
+    return (*(pathspec or ('.',)), f':(top,exclude,literal){relative}')
+
+
+def _tracked_diff_matches(repo: Path, tests_info: dict, pathspec: tuple[str, ...]) -> bool:
+    recorded_status = tests_info.get('tracked_changes_at_verification')
+    code, out = _git(repo, 'status', '--porcelain', '--untracked-files=no', '--', *pathspec)
+    if code != 0 or (recorded_status is not None and out.strip() != recorded_status):
+        return False
+    # Status letters alone cannot distinguish "M" from a different "M".
+    recorded_diff = tests_info.get('tracked_diff_sha256')
+    if recorded_diff is not None:
+        current_diff = _tracked_diff_sha256(repo, *pathspec)
+        return current_diff is not None and current_diff == recorded_diff
+    return True
+
+
+def _verification_worktree_current(repo: Path, tests_info: dict, goal_id: str | None) -> bool:
+    scope = tests_info.get('tracked_change_scope', 'all_tracked')
+    if scope not in ('all_tracked', VERIFICATION_TRACKED_SCOPE, VERIFICATION_TRACKED_GOAL_SCOPE):
+        return False
+    pathspec = () if scope == 'all_tracked' else VERIFICATION_TRACKED_PATHSPEC
+    if scope != VERIFICATION_TRACKED_GOAL_SCOPE:
+        if _tracked_diff_matches(repo, tests_info, pathspec):
+            return True
+        if (not isinstance(tests_info.get('tracked_changes_at_verification'), str)
+                or not re.fullmatch(r'[a-f0-9]{64}', str(tests_info.get('tracked_diff_sha256') or ''))):
+            return False
+    if not isinstance(goal_id, str):
+        return False
+    try:
+        current_goal = _tracked_goal_digest(load_goal(repo, goal_id))
+        relative = _goal_path(repo, goal_id).relative_to(repo).as_posix()
+        if scope == VERIFICATION_TRACKED_GOAL_SCOPE:
+            expected_goal = tests_info.get('tracked_goal_definition_sha256')
+        else:
+            # For a legacy digest, the signed diff must still match after
+            # excluding this file, and the Goal definition must match HEAD.
+            baseline = subprocess.run(['git', '-C', str(repo), 'show', f'HEAD:{relative}'], capture_output=True)
+            if baseline.returncode != 0:
+                return False
+            expected_goal = _tracked_goal_digest(json.loads(baseline.stdout.decode('utf-8')))
+    except (PMError, AttributeError, KeyError, TypeError, ValueError):
+        return False
+    return current_goal == expected_goal and _tracked_diff_matches(repo, tests_info, _exclude_tracked_goal(pathspec, relative))
+
+
+def _verification_current(repo: Path, verification: dict, *,
+                          run_paths: tuple[Path, Path] | None = None) -> bool:
     if verification.get('stale'):
         return False
     target_head = verification.get('target_head_sha')
     current = git_sha_optional(repo)
     if target_head and current and target_head != current:
         return False
-    run_path = _find_run_by_id(repo, verification.get('target_run'))
+    run_path = run_paths[0] if run_paths else _find_run_by_id(repo, verification.get('target_run'))
     if run_path is None:
         return False
     run = _load(run_path)
@@ -1263,7 +1428,7 @@ def _verification_current(repo: Path, verification: dict) -> bool:
         return False
     recorded_verifier_digest = verification.get('verifier_run_sha256')
     if recorded_verifier_digest:
-        verifier_path = _find_run_by_id(repo, verification.get('verifier_run'))
+        verifier_path = run_paths[1] if run_paths else _find_run_by_id(repo, verification.get('verifier_run'))
         if verifier_path is None or canonical_digest(_load(verifier_path)) != recorded_verifier_digest:
             return False
     recorded_goal_digest = verification.get('goal_criteria_sha256')
@@ -1275,28 +1440,12 @@ def _verification_current(repo: Path, verification: dict) -> bool:
         if not _criteria_digest_matches(recorded_goal_digest,
                                         goal.get('success_criteria', [])):
             return False
-    # T-04 (fixed): compare tracked-file state against the state recorded at
-    # verification time. Untracked files (including .project-memory receipts and
-    # test logs) are excluded, so recording a log no longer makes every attempt
-    # look dirty; a later edit to tracked code does invalidate the record.
     checks = verification.get('checks') or {}
+    if not isinstance(checks, dict):
+        return False
     tests_info = checks.get('tests') or {}
-    if not isinstance(tests_info, dict):
+    if not isinstance(tests_info, dict) or not _verification_worktree_current(repo, tests_info, verification.get('goal_id')):
         return False
-    recorded_status = tests_info.get('tracked_changes_at_verification')
-    code, out = _git(repo, 'status', '--porcelain', '--untracked-files=no')
-    if code != 0:
-        return False
-    current_status = out.strip()
-    if recorded_status is not None and current_status != recorded_status:
-        return False
-    # Status letters alone cannot distinguish "M" from a different "M".  Bind
-    # the actual tracked diff bytes as well.
-    recorded_diff = tests_info.get('tracked_diff_sha256')
-    if recorded_diff is not None:
-        current_diff = _tracked_diff_sha256(repo)
-        if current_diff is None or current_diff != recorded_diff:
-            return False
     # T-03: log content hash binding.
     log_hash = tests_info.get('log_content_sha256')
     if log_hash:
@@ -1408,6 +1557,23 @@ def _verification_ok(repo: Path, evidence: dict, goal_id: str,
     if any(entry.get('target_commit_sha') != verification.get('target_head_sha')
            for entry in entries):
         return False, f'{ref} 的证据映射与验证提交不一致', 'invalid'
+    if 'coverage_review' in verification:
+        review = verification['coverage_review']
+        confirmed = review.get('confirmed_criteria') if isinstance(review, dict) else None
+        if len(entries) != 1 or not isinstance(confirmed, list) or criterion_id not in confirmed:
+            return False, f'{ref} 的签名覆盖确认与标准 {criterion_id} 不一致', 'invalid'
+        entry = entries[0]
+        mapped_ref = entry.get('evidence_receipt')
+        target_head = verification['target_head_sha']
+        mapped_receipt = (checked_receipt if mapped_ref == receipt_ref else
+                          verify_receipt(repo, mapped_ref, expected={'commit_sha': target_head}))
+        if receipt_binding(entry, mapped_receipt, target_head) != 'matched':
+            return False, f'{ref} 对标准 {criterion_id} 的执行收据已变化或不可核验', 'invalid'
+        if mapped_receipt['path'] != checked_receipt['path']:
+            mapped_provenance = verify_execution_provenance(
+                repo, mapped_receipt['receipt'], target_head, goal_id=goal_id, criterion_id=criterion_id)
+            if not mapped_provenance['authenticated']:
+                return False, f'{ref} 对标准 {criterion_id} 的执行来源不可信', 'untrusted'
     if not _verification_current(repo, verification):
         if _criteria_definition_changed(repo, verification):
             return (False, f'{ref} 的判据定义已变化（id/statement/required），'
@@ -1585,6 +1751,14 @@ def audit_verify_summary(report: dict) -> dict:
             'checkpoint': report.get('checkpoint')}
 
 
+def _append_goal_evidence(criterion: dict, evidence: dict) -> bool:
+    items = criterion.setdefault('evidence', [])
+    if any(item.get('kind') == evidence['kind'] and item.get('ref') == evidence['ref'] for item in items):
+        return False
+    items.append(evidence)
+    return True
+
+
 def add_goal_evidence(repo: Path, goal_id: str, criterion_id: str, kind: str, ref: str,
                       note: str = '', approved_by: str | None = None, exit_code: int | None = None) -> dict:
     goal = load_goal(repo, goal_id)
@@ -1593,6 +1767,19 @@ def add_goal_evidence(repo: Path, goal_id: str, criterion_id: str, kind: str, re
         evidence['approved_by'] = approved_by
     if exit_code is not None:
         evidence['exit_code'] = exit_code
+    if kind == 'test':
+        ephemeral_problem = _ephemeral_evidence_problem(repo, evidence['ref'])
+        if ephemeral_problem:
+            _audit_attempt(repo, outcome='rejected', reason='goal_evidence_ephemeral_path',
+                           goal_id=goal_id, criterion_id=criterion_id,
+                           evidence_kind=kind, evidence_ref=evidence.get('ref'),
+                           evidence_trust='invalid', evidence_state='invalid',
+                           verified=False, detail=ephemeral_problem)
+            raise PMError(
+                f'证据无效：{ephemeral_problem}',
+                code='EPHEMERAL_EVIDENCE_PATH',
+                next_command='把可复核日志写入仓库内持久化路径（例如 .project-memory/evidence/）后重新登记，或通过 test-run + verify 绑定执行收据',
+            )
     valid, reason, trust, _, state = _evidence_result(repo, evidence, goal_id, criterion_id)
     if not valid:
         _audit_attempt(repo, outcome='rejected', reason='goal_evidence_invalid',
@@ -1604,19 +1791,52 @@ def add_goal_evidence(repo: Path, goal_id: str, criterion_id: str, kind: str, re
     if not any(criterion.get('id') == criterion_id for criterion in goal.get('success_criteria', [])):
         raise PMError(f'Goal {goal_id} 没有 criterion {criterion_id}')
 
+    added = [False]
+
     def mutate(current):
         for criterion in current.get('success_criteria', []):
             if criterion.get('id') != criterion_id:
                 continue
-            items = criterion.setdefault('evidence', [])
-            if not any(x.get('kind') == kind and x.get('ref') == ref.strip() for x in items):
-                items.append(evidence)
+            added[0] = _append_goal_evidence(criterion, evidence)
             return current
         raise PMError(f'Goal {goal_id} 没有 criterion {criterion_id}')
 
-    updated = _mutate(_goal_path(repo, goal_id), mutate)
+    updated = _mutate(_goal_path(repo, goal_id), mutate, skip_unchanged=True)
     return {'schema_version': '1.2', 'kind': 'goal_evidence_result', 'goal_id': goal_id,
-            'criterion': criterion_id, 'evidence': evidence, 'goal': updated}
+            'criterion': criterion_id, 'evidence': evidence, 'added': added[0], 'goal': updated}
+
+
+def add_confirmed_goal_evidence(repo: Path, goal_id: str, ref: str, note: str = '') -> dict:
+    goal_id = validate_identifier(goal_id, 'goal id')
+    ref = validate_identifier(ref.strip(), 'verification id')
+    path = _find_record(repo, 'verifications', ref)
+    if path is None:
+        raise PMError(f'找不到验证记录 {ref}')
+    record = _load(path)
+    review = record.get('coverage_review')
+    confirmed = review.get('confirmed_criteria') if isinstance(review, dict) else None
+    if (record.get('goal_id') != goal_id or not isinstance(confirmed, list) or not confirmed
+            or any(not isinstance(cid, str) or not cid for cid in confirmed) or len(confirmed) != len(set(confirmed))):
+        raise PMError('需要此 Goal 已逐项签名确认的验证记录', code='GOAL_EVIDENCE_NOT_CONFIRMED')
+
+    evidence = {'kind': 'verification', 'ref': ref, 'note': note.strip()}
+    added = []
+
+    def mutate(current):
+        required = {item['id']: item for item in current.get('success_criteria', []) if item.get('required', True)}
+        if set(confirmed) != required.keys():
+            raise PMError('本地必达标准与签名确认的范围不一致', code='GOAL_EVIDENCE_NOT_CONFIRMED')
+        for cid in confirmed:
+            valid, reason, _ = _verification_ok(repo, evidence, goal_id, cid)
+            if not valid:
+                raise PMError(f'{cid} 的验证证据无效：{reason}', code='GOAL_EVIDENCE_NOT_CONFIRMED')
+        added[:] = [cid for cid in confirmed if _append_goal_evidence(required[cid], evidence)]
+        return current
+
+    goal = _mutate(_goal_path(repo, goal_id), mutate, skip_unchanged=True)
+    return {'schema_version': '1.2', 'kind': 'goal_confirmed_evidence_result', 'goal_id': goal_id,
+            'verification_id': ref, 'confirmed_criteria': confirmed, 'added_criteria': added,
+            'goal_status': goal['status']}
 
 
 def transition_goal(repo: Path, goal_id: str, target: str, approved_by: str | None = None,
@@ -2269,13 +2489,13 @@ def start_run(repo: Path, goal_id: str, task, run_id: str, agent: str,
 
 
 def iter_runs(repo: Path, task=None, goal=None):
-    runs = [safe_json(p) for p in _json_files(_root(repo, 'runs')) if not _is_checkpoint_path(p)]
+    runs = _json_records(_root(repo, 'runs'), repo, _is_checkpoint_path)
     if task is not None:
         key = _task_key(task)
         runs = [r for r in runs if _task_key(r.get('task')) == key]
     if goal is not None:
         runs = [r for r in runs if r.get('goal_id') == goal]
-    return sorted(runs, key=lambda r: (r.get('created_at') or '', r.get('run_id') or ''))
+    return sorted(runs, key=lambda r: _record_sort_key(r, 'run_id'))
 
 
 def load_run(repo: Path, task, run_id: str) -> dict:
@@ -2329,6 +2549,7 @@ def checkpoint_run(repo: Path, task, run_id: str, completed, remaining, blockers
     if not record['completed'] and not record['remaining']:
         raise PMError('检查点必须写明已完成或剩余的工作')
     directory = _checkpoint_dir(repo, task, run_id)
+    ensure_inside_repo(repo, directory, '检查点目录')
     previous = sorted(directory.glob('*.json')) if directory.is_dir() else []
     if previous:
         latest = safe_json(previous[-1])
@@ -2399,6 +2620,7 @@ def finish_run(repo: Path, task, run_id: str, completed, remaining, blockers=Non
         'next_actions': _list_of_strings(next_actions, 'next_actions'),
     }
     handoff_path = _handoff_path(repo, run['task'], run_id)
+    ensure_inside_repo(repo, handoff_path, '交接记录路径')
     if handoff_path.is_file():
         existing_handoff = safe_json(handoff_path)
         if existing_handoff.get('schema_version') == '1.1':
@@ -2407,15 +2629,37 @@ def finish_run(repo: Path, task, run_id: str, completed, remaining, blockers=Non
         return {'schema_version': '1.2', 'kind': 'run_finish_result', 'run_id': run_id,
                 'would_write_handoff': relpath(repo, handoff_path), 'metadata': metadata,
                 'handoff_exists': handoff_path.is_file(), 'dry_run': True}
-    record = write_handoff(repo, run['task'], run['agent'], run_id, completed, remaining,
-                           blockers or [], evidence or [], run.get('git', {}).get('base_sha'),
-                           metadata=metadata)
-    updated = _mutate(_run_path(repo, run['task'], run_id), lambda current: {
-        **current, 'status': status, 'git': {**current.get('git', {}), 'head_sha': head},
-        'ended_at': utc_now(), 'handoff': relpath(repo, handoff_path),
-        'evidence': list(current.get('evidence', [])) + _list_of_strings(evidence, 'evidence'),
-        'blockers': _list_of_strings(blockers, 'blockers'),
-    })
+    run_path = _run_path(repo, run['task'], run_id)
+    with record_lock(run_path, label='执行记录'), record_lock(handoff_path, label='交接记录'):
+        if handoff_path.is_file():
+            existing_handoff = safe_json(handoff_path)
+            if existing_handoff.get('schema_version') == '1.1':
+                raise PMError(f'{run_id} 已有 1.1 handoff；1.1 不可原地升级为 1.2，请使用新的 run ID 记录本次 finish')
+        handoff_existed = handoff_path.is_file()
+        if run.get('status') == status and handoff_existed:
+            record = write_handoff(repo, run['task'], run['agent'], run_id, completed, remaining,
+                                   blockers or [], evidence or [], run.get('git', {}).get('base_sha'),
+                                   metadata=metadata)
+            return {'schema_version': '1.2', 'kind': 'run_finish_result',
+                    'run': safe_json(run_path), 'handoff': record,
+                    'handoff_path': relpath(repo, handoff_path)}
+        record = write_handoff(repo, run['task'], run['agent'], run_id, completed, remaining,
+                               blockers or [], evidence or [], run.get('git', {}).get('base_sha'),
+                               metadata=metadata)
+        try:
+            updated = _mutate(run_path, lambda current: {
+                **current, 'status': status, 'git': {**current.get('git', {}), 'head_sha': head},
+                'ended_at': utc_now(), 'handoff': relpath(repo, handoff_path),
+                'evidence': list(current.get('evidence', [])) + _list_of_strings(evidence, 'evidence'),
+                'blockers': _list_of_strings(blockers, 'blockers'),
+            })
+        except Exception:
+            if not handoff_existed:
+                try:
+                    handoff_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    raise PMError(f'交接记录已写出，但执行记录更新失败且回滚失败：{handoff_path}') from exc
+            raise
     return {'schema_version': '1.2', 'kind': 'run_finish_result', 'run': updated,
             'handoff': record, 'handoff_path': relpath(repo, handoff_path)}
 
@@ -2428,32 +2672,38 @@ def resume_run(repo: Path, task, run_id: str | None = None, goal_id: str | None 
                 'next_actions': ['先创建 Goal 和 run start，或确认任务 ID。']}
     executors = [r for r in runs if r.get('role', 'executor') != 'verifier']
     active = [r for r in executors if r.get('status') in ACTIVE_RUN_STATUSES]
-    selected = None
     if run_id:
         selected = next((r for r in runs if r.get('run_id') == run_id), None)
         if selected is None:
             raise PMError(f'任务 {task} 没有执行记录 {run_id}')
     else:
         selected = active[-1] if active else (executors[-1] if executors else runs[-1])
+    selected_goal = selected.get('goal_id')
+    active_for_goal = [r for r in active if r.get('goal_id') == selected_goal]
+    selected_is_active = selected.get('status') in ACTIVE_RUN_STATUSES
     handoff = None
     handoff_path = _handoff_path(repo, selected['task'], selected['run_id'])
     if handoff_path.is_file():
         handoff = safe_json(handoff_path)
+    checkpoints = _iter_checkpoints(repo, selected['task'], selected['run_id'])
+    latest_checkpoint = checkpoints[-1] if checkpoints else None
     inherited_from = None
     inherited_handoff = None
-    if handoff is None and selected.get('status') in ACTIVE_RUN_STATUSES:
-        earlier = executors[:next((i for i, r in enumerate(executors)
-                                   if r.get('run_id') == selected.get('run_id')), 0)]
-        for other in reversed(earlier):
-            if other.get('status') not in ('submitted', 'verified', 'failed'):
+    if handoff is None and selected_is_active and selected.get('role', 'executor') != 'verifier':
+        selected_created_at = selected.get('created_at') or ''
+        # Run timestamps have second precision. A completed run with the same
+        # timestamp can be a predecessor regardless of how its ID sorts.
+        for other in reversed(executors):
+            if (other.get('goal_id') != selected_goal
+                    or other.get('status') not in ('submitted', 'verified', 'failed')
+                    or (other.get('created_at') or '') > selected_created_at):
                 continue
             candidate = _handoff_path(repo, selected['task'], other['run_id'])
             if candidate.is_file():
                 inherited_from = other['run_id']
                 inherited_handoff = safe_json(candidate)
                 break
-    checkpoints = _iter_checkpoints(repo, selected['task'], selected['run_id'])
-    latest_checkpoint = checkpoints[-1] if checkpoints else None
+    source = handoff or latest_checkpoint or inherited_handoff or {}
     verifications = [v for v in iter_verifications(repo, task=task, target_run=selected['run_id'])]
     current_verifications = [v for v in verifications
                              if _record_verified(repo, v) and _verification_current(repo, v)]
@@ -2461,9 +2711,16 @@ def resume_run(repo: Path, task, run_id: str | None = None, goal_id: str | None 
     current_head = git_sha_optional(repo)
     base = (selected.get('git') or {}).get('base_sha')
     head = (selected.get('git') or {}).get('head_sha')
+    progress_head = source.get('head_sha') or head
     warnings, checks = [], []
-    if len(active) > 1:
-        warnings.append('同一任务有多个活跃执行：' + '、'.join(r['run_id'] for r in active))
+    multiple_active = len(active_for_goal) > 1
+    active_goals = {r.get('goal_id') for r in active}
+    ambiguous_goal = not (run_id or goal_id) and len(active_goals) > 1
+    goal_hint = '同一任务在多个 Goal 中均有活跃执行，请提供 --goal 或 --run-id。'
+    if ambiguous_goal:
+        warnings.append(goal_hint)
+    if multiple_active:
+        warnings.append('同一任务和 Goal 有多个活跃执行：' + '、'.join(r['run_id'] for r in active_for_goal))
     if base and current_head:
         ancestor = _is_ancestor(repo, base, current_head)
         checks.append({'id': 'base_is_ancestor', 'status': 'pass' if ancestor else 'fail',
@@ -2472,30 +2729,36 @@ def resume_run(repo: Path, task, run_id: str | None = None, goal_id: str | None 
             warnings.append('基准提交不在当前 HEAD 历史中，必须先人工对齐分支。')
     else:
         checks.append({'id': 'base_is_ancestor', 'status': 'unknown', 'detail': '没有 Git 基准'})
-    if head and current_head and head != current_head:
-        warnings.append(f'执行记录 head 与当前 HEAD 不同：{head} != {current_head}')
-        checks.append({'id': 'head_matches_current', 'status': 'warn', 'detail': f'{head} != {current_head}'})
+    if not progress_head or not current_head:
+        checks.append({'id': 'head_matches_current', 'status': 'unknown', 'detail': '缺少进度提交或当前 HEAD'})
+    elif progress_head != current_head:
+        detail = f'{progress_head} != {current_head}'
+        warnings.append(f'恢复资料中的 head 与当前 HEAD 不同：{detail}')
+        checks.append({'id': 'head_matches_current', 'status': 'warn', 'detail': detail})
     else:
-        checks.append({'id': 'head_matches_current', 'status': 'pass', 'detail': head or '无 head'})
+        checks.append({'id': 'head_matches_current', 'status': 'pass', 'detail': progress_head})
     if handoff is None and inherited_handoff is None:
         checks.append({'id': 'handoff_present', 'status': 'fail', 'detail': 'missing'})
-        if latest_checkpoint is not None and selected.get('status') in ACTIVE_RUN_STATUSES:
+        if latest_checkpoint is not None and selected_is_active:
             warnings.append('没有 handoff；使用最近检查点恢复，仍需核对提交和测试。')
         else:
             warnings.append('没有 handoff；只能从代码、提交和运行记录恢复。')
     elif handoff is None:
         checks.append({'id': 'handoff_present', 'status': 'pass',
                        'detail': f'inherited from {inherited_from}'})
-        warnings.append(
-            f'当前执行没有自己的 handoff；继承自 {inherited_from}，继续前必须核对提交和测试。')
+        if latest_checkpoint is None:
+            warnings.append(
+                f'当前执行没有自己的 handoff；继承自 {inherited_from}，继续前必须核对提交和测试。')
+        else:
+            warnings.append(f'使用当前执行最近的检查点；{inherited_from} 的 handoff 供参考。')
     else:
         checks.append({'id': 'handoff_present', 'status': 'pass', 'detail': relpath(repo, handoff_path)})
         if handoff.get('schema_version') == '1.1':
             warnings.append('handoff 是 1.1 旧契约，缺少模型、head SHA、测试证据和下一步。')
-    source = handoff or inherited_handoff or latest_checkpoint or {}
-    multiple_active = len(active) > 1
     stale_base = any(w.startswith('基准提交不在') for w in warnings)
-    if selected.get('status') == 'verified':
+    if ambiguous_goal:
+        resume_status = 'needs_human'
+    elif selected.get('status') == 'verified':
         if current_verifications and (not head or not current_head or head == current_head):
             resume_status = 'verified'
         else:
@@ -2507,23 +2770,25 @@ def resume_run(repo: Path, task, run_id: str | None = None, goal_id: str | None 
         resume_status = 'stale_base'
     elif multiple_active:
         resume_status = 'needs_human'
-    elif handoff is None and inherited_handoff is None and not (latest_checkpoint is not None and selected.get('status') in ACTIVE_RUN_STATUSES):
+    elif handoff is None and inherited_handoff is None and not (latest_checkpoint is not None and selected_is_active):
         resume_status = 'needs_handoff'
     else:
         resume_status = 'resume_ready'
     return {
         'schema_version': '1.2', 'kind': 'run_resume_result', 'task': str(task),
-        'goal_id': selected.get('goal_id'), 'run_id': selected['run_id'],
+        'goal_id': selected_goal, 'run_id': selected['run_id'],
         'status': resume_status, 'base_sha': base, 'head_sha': head,
-        'current_head_sha': current_head, 'model': selected.get('model'),
+        'progress_head_sha': progress_head, 'current_head_sha': current_head, 'model': selected.get('model'),
         'role': selected.get('role', 'executor'),
         'completed': source.get('completed', []),
         'remaining': source.get('remaining', []),
         'blockers': source.get('blockers', []),
         'open_questions': source.get('open_questions', []),
-        'next_actions': source.get('next_actions', []),
+        'next_actions': [goal_hint] if ambiguous_goal else source.get('next_actions', []),
         'tests': source.get('tests', []),
+        'evidence': source.get('evidence', []),
         'handoff_inherited_from': inherited_from,
+        'inherited_handoff': inherited_handoff,
         'checkpoints': len(checkpoints),
         'latest_checkpoint': latest_checkpoint,
         'verifications': verifications, 'current_verifications': current_verifications,
@@ -2557,7 +2822,7 @@ def iter_verifications(repo: Path, task=None, goal=None, target_run=None):
         values = [v for v in values if v.get('goal_id') == goal]
     if target_run is not None:
         values = [v for v in values if v.get('target_run') == target_run]
-    return sorted(values, key=lambda v: (v.get('created_at') or '', v.get('verification_id') or ''))
+    return sorted(values, key=lambda v: _record_sort_key(v, 'verification_id'))
 
 
 def load_verification(repo: Path, task, verification_id: str) -> dict:
@@ -2565,13 +2830,13 @@ def load_verification(repo: Path, task, verification_id: str) -> dict:
 
 
 def iter_defects(repo: Path, task=None, status=None):
-    values = [safe_json(p) for p in _json_files(_root(repo, 'defects'))]
+    values = _json_records(_root(repo, 'defects'), repo)
     if task is not None:
         key = _task_key(task)
         values = [d for d in values if _task_key(d.get('task')) == key]
     if status is not None:
         values = [d for d in values if d.get('status') == status]
-    return sorted(values, key=lambda d: (d.get('created_at') or '', d.get('defect_id') or ''))
+    return sorted(values, key=lambda d: _record_sort_key(d, 'defect_id'))
 
 
 def load_defect(repo: Path, defect_id: str) -> tuple[dict, Path]:
@@ -2677,7 +2942,15 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
                findings=None, verification_id: str | None = None,
                resolves_defects=None, expected_sha: str | None = None,
                criterion_evidence=None, test_receipt: str | None = None,
-               dry_run: bool = False, pr_number: int | None = None) -> dict:
+               dry_run: bool = False, pr_number: int | None = None, *,
+               coverage_claims: list[list[str]] | None = None) -> dict:
+    if coverage_claims is not None and (
+        verdict != 'pass' or evidence_level != 'locally_observed'
+        or not test_receipt or pr_number is not None or criterion_evidence is not None
+    ):
+        raise PMError('--covers 要求 pass、locally_observed 和 --test-receipt，'
+                      '与 --criterion-evidence 和 --pr 不能同时使用',
+                      code='INVALID_COVERAGE_OPTIONS')
     target_path = _find_run_by_id(repo, target_run)
     verifier_path = _find_run_by_id(repo, verifier_run)
     if target_path is None:
@@ -2741,12 +3014,17 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
         if log_path.is_file():
             from .common import sha256_file
             log_hash = sha256_file(log_path)
-    # T-04 (fixed): record tracked-file state only. Untracked receipts/logs must not
-    # make a clean verification look dirty.
-    _wt_code, _wt_out = _git(repo, 'status', '--porcelain', '--untracked-files=no')
+    # The ledger has a separate hash chain. A tracked Goal can receive
+    # evidence and state updates while its definition remains bound.
+    goal_rel = _goal_path(repo, goal['id']).relative_to(repo).as_posix()
+    tracked_goal = current_head and _git(repo, 'cat-file', '-e', f'{current_head}:{goal_rel}')[0] == 0
+    pathspec = (_exclude_tracked_goal(VERIFICATION_TRACKED_PATHSPEC, goal_rel) if tracked_goal
+                else VERIFICATION_TRACKED_PATHSPEC)
+    _wt_code, _wt_out = _git(repo, 'status', '--porcelain', '--untracked-files=no',
+                             '--', *pathspec)
     tracked_status = _wt_out.strip()
     worktree_dirty = bool(tracked_status)
-    tracked_diff_sha256 = _tracked_diff_sha256(repo)
+    tracked_diff_sha256 = _tracked_diff_sha256(repo, *pathspec)
     criterion_entries, mapping = [], {'status': 'missing', 'required': [],
                                       'covered': [], 'partial': [], 'missing': [],
                                       'unexpected': [], 'problems': []}
@@ -2759,13 +3037,14 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
         blocking_defects = [d for d in _open_high_defects(repo, goal['id'])
                             if d.get('defect_id') not in resolved_ids]
         if blocking_defects:
-            _audit_attempt(repo, outcome='rejected', reason='blocking_high_defects',
-                           target_run=target_run, verifier_run=verifier_run,
-                           standard=standard, verdict=verdict,
-                           evidence_level=evidence_level,
-                           blocking_defects=[d['defect_id'] for d in blocking_defects],
-                           verified=False, worktree_dirty=worktree_dirty,
-                           tracked_changes=tracked_status, log_content_sha256=log_hash)
+            if not dry_run:
+                _audit_attempt(repo, outcome='rejected', reason='blocking_high_defects',
+                               target_run=target_run, verifier_run=verifier_run,
+                               standard=standard, verdict=verdict,
+                               evidence_level=evidence_level,
+                               blocking_defects=[d['defect_id'] for d in blocking_defects],
+                               verified=False, worktree_dirty=worktree_dirty,
+                               tracked_changes=tracked_status, log_content_sha256=log_hash)
             return {'schema_version': '1.2', 'kind': 'verify_result',
                     'status': 'BLOCKED_BY_DEFECT', 'verified': False,
                     'verification': None,
@@ -2775,19 +3054,24 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
         external_ci, fetch_info = _external_ci_status(pr_number)
         ci = _ci_payload(ci_url, ci_status, external_ci, pr_number, target_head,
                          fetch_info=fetch_info)
+        if coverage_claims is not None:
+            criterion_evidence = _receipt_coverage_mapping(
+                repo, goal, target, verifier, receipt_info, coverage_claims)
         criterion_entries = _criterion_evidence_entries(
             criterion_evidence, repo, goal, target, verifier, target_head,
-            external_ci=external_ci)
+            external_ci=external_ci,
+            bound_receipt=receipt_info if coverage_claims is not None else None)
         mapping = _mapping_summary(criterion_entries, goal)
         if mapping['status'] not in ('complete', 'review_required'):
             status = _mapping_outcome(criterion_entries, mapping)
-            _audit_attempt(repo, outcome='rejected', reason='incomplete_mapping',
-                           target_run=target_run, verifier_run=verifier_run,
-                           standard=standard, verdict=verdict,
-                           evidence_level=evidence_level, mapping_status=status,
-                           verified=False, worktree_dirty=worktree_dirty,
-                           tracked_changes=tracked_status, log_content_sha256=log_hash,
-                           receipt_id=(receipt_info or {}).get('receipt', {}).get('receipt_id'))
+            if not dry_run:
+                _audit_attempt(repo, outcome='rejected', reason='incomplete_mapping',
+                               target_run=target_run, verifier_run=verifier_run,
+                               standard=standard, verdict=verdict,
+                               evidence_level=evidence_level, mapping_status=status,
+                               verified=False, worktree_dirty=worktree_dirty,
+                               tracked_changes=tracked_status, log_content_sha256=log_hash,
+                               receipt_id=(receipt_info or {}).get('receipt', {}).get('receipt_id'))
             return {'schema_version': '1.2', 'kind': 'verify_result',
                     'status': status, 'verified': False, 'verification': None,
                     'reason': ('PASS 需要覆盖全部必达标准的 criterion evidence mapping；'
@@ -2800,6 +3084,7 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
              'log': test_log or '', 'log_exists': bool(_log_problem(repo, test_log) is None),
              'log_content_sha256': log_hash,
              'worktree_dirty_at_verification': worktree_dirty,
+             'tracked_change_scope': VERIFICATION_TRACKED_GOAL_SCOPE if tracked_goal else VERIFICATION_TRACKED_SCOPE,
              'tracked_changes_at_verification': tracked_status,
              'tracked_diff_sha256': tracked_diff_sha256,
              'receipt': (receipt_info or {}).get('path'),
@@ -2810,6 +3095,8 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
              'receipt_integrity_valid': bool(receipt_info and receipt_info['valid']),
              'execution_trust': (receipt_info or {}).get('receipt', {}).get('trust'),
              'execution_provenance': (receipt_info or {}).get('provenance')}
+    if tracked_goal:
+        tests['tracked_goal_definition_sha256'] = _tracked_goal_digest(goal)
     if ci is None:
         ci = _ci_payload(ci_url, ci_status, None, pr_number, target_head)
     review = {'url': review_url or '', 'state': review_state or 'not_provided',
@@ -2892,11 +3179,13 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
         defects.append(defect)
         defect_paths.append(_defect_path(repo, record['task'], defect_id))
     record['findings'] = [d['defect_id'] for d in defects]
+    if verdict == 'pass' and resolves_defects:
+        record['resolves_defects'] = sorted(dict.fromkeys(resolves_defects))
     path = _verification_path(repo, record['task'], record['verification_id'])
     # R-1 Fix: Include 'standard' in identity to detect same verification_id with different standards
     identity = ('verification_id', 'target_run', 'verifier_run', 'target_head_sha',
                 'verdict', 'evidence_level', 'trust_level', 'status', 'mapping_status',
-                'criterion_evidence', 'findings', 'verified', 'standard',
+                'criterion_evidence', 'findings', 'resolves_defects', 'verified', 'standard',
                 'target_run_sha256', 'verifier_run_sha256', 'goal_criteria_sha256',
                 'goal_criteria_legacy_sha256', 'authority')
     resolved = []
@@ -2972,6 +3261,41 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
     return result
 
 
+def resolve_verified_defects(repo: Path, record: dict) -> list[str]:
+    """Upgrade fixed defects named in ``resolves_defects`` once a verification is trusted."""
+    if (record.get('verdict') != 'pass' or record.get('status') != 'VERIFIED'
+            or record.get('verified') is not True or not _record_verified(repo, record)):
+        return []
+    defect_ids = record.get('resolves_defects')
+    if not isinstance(defect_ids, list) or not defect_ids:
+        return []
+    target_head = record.get('target_head_sha')
+    if not isinstance(target_head, str) or not GIT_SHA.fullmatch(target_head):
+        return []
+    upgraded = []
+    for defect_id in defect_ids:
+        if not isinstance(defect_id, str) or not defect_id.strip():
+            continue
+        try:
+            defect, dpath = load_defect(repo, defect_id)
+        except PMError:
+            continue
+        if defect.get('task') != record.get('task') or defect.get('status') != 'fixed':
+            continue
+        fixed_sha = defect.get('fixed_in_sha')
+        if not isinstance(fixed_sha, str) or not GIT_SHA.fullmatch(fixed_sha):
+            continue
+        if _is_ancestor(repo, fixed_sha, target_head) is not True:
+            continue
+        _mutate(dpath, lambda current: {
+            **current, 'status': 'verified',
+            'verified_by': record['verification_id'],
+            'fixed_in_sha': current.get('fixed_in_sha') or target_head,
+        })
+        upgraded.append(defect_id)
+    return upgraded
+
+
 def defect_list(repo: Path, task=None, status=None) -> dict:
     return {'schema_version': '1.2', 'kind': 'defect_list_result',
             'defects': iter_defects(repo, task=task, status=status)}
@@ -3035,9 +3359,11 @@ def reconcile(repo: Path, config: dict | None = None, format: str = 'json') -> d
     goal_by_id = {g.get('id'): g for g in goals}
     verification_by_id = {v.get('verification_id'): v for v in verifications}
 
+    evaluations = {}
     for goal in goals:
         gid = goal.get('id')
         evaluation = evaluate_goal(repo, gid)
+        evaluations[gid] = evaluation
         linked_runs = [r for r in runs if r.get('goal_id') == gid]
         linked_verifications = [v for v in verifications if v.get('goal_id') == gid]
         linked_defects = [d for d in defects if d.get('goal_id') == gid]
@@ -3055,6 +3381,15 @@ def reconcile(repo: Path, config: dict | None = None, format: str = 'json') -> d
                 f'Goal {gid} 的证据状态是 {evaluation["evaluation_status"]}',
                 [gid, *evaluation['blocking']],
                 '为每个必达标准补充带 criterion 映射和独立 coverage 复核的验证证据')
+        for criterion in evaluation.get('criteria', []):
+            cid = criterion.get('id')
+            for ev in criterion.get('evidence', []):
+                if not ev.get('ok') and ev.get('state') == 'invalid':
+                    ref = str(ev.get('ref') or '<missing>')
+                    add('medium', 'goal_invalid_evidence',
+                        f'Goal {gid} 标准 {cid} 存在失效证据（{ev.get("kind")}：{ref}）：{ev.get("reason")}',
+                        [gid, str(cid), ref],
+                        '保留历史记录，不要删改旧证据；请补充可跨检出复核的持久化证据（例如 .project-memory/evidence/ 或签名验证记录）')
         if goal.get('status') in ('approved', 'active') and not linked_runs:
             add('medium', 'goal_without_runs', f'Goal {gid} 没有关联执行记录', [gid],
                 '拆分任务并 run start，或说明为何尚未开始')
@@ -3295,7 +3630,7 @@ def reconcile(repo: Path, config: dict | None = None, format: str = 'json') -> d
             'docs': report['counts'],
         },
         'goals': [{'id': g.get('id'), 'status': g.get('status'),
-                   'satisfied': evaluate_goal(repo, g['id'])['satisfied']} for g in goals],
+                   'satisfied': evaluations[g['id']]['satisfied']} for g in goals],
         'recommended_next_actions': [item['action'] for item in items if item['action']][:10],
         'caveat': '对账只检查结构化记录和文档审计结果；不判断语义是否正确，也不自动修改正式文档。',
     }

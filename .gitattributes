@@ -11,3 +11,5 @@ evidence/release-docs/** text eol=lf
 # Windows 批处理用 CRLF（多行 if 块在部分 cmd 版本下对 LF 敏感）。见 ADR-0005。
 bin/project-memory text eol=lf
 bin/project-memory.cmd text eol=crlf
+skill/project-memory/scripts/pm.sh text eol=lf
+.agents/skills/project-memory/scripts/pm.sh text eol=lf

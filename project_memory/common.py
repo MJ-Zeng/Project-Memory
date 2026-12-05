@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -24,7 +25,16 @@ except ImportError:
     msvcrt = None
 
 class PMError(Exception):
-    pass
+    def __init__(self, message: str, *, code: str = 'PM_ERROR',
+                 next_command: str | None = None, details: dict | None = None):
+        super().__init__(message)
+        self.code = code
+        self.next_command = next_command
+        self.details = details or {}
+
+    def as_dict(self) -> dict:
+        return {'code': self.code, 'message': str(self),
+                'next_command': self.next_command, 'details': self.details}
 
 
 def today() -> str:
@@ -38,20 +48,32 @@ def utc_now() -> str:
 def require_repo(root: Path) -> Path:
     root = root.expanduser().resolve()
     if not root.is_dir():
-        raise PMError(f'仓库目录不存在：{root}')
+        raise PMError(f'仓库目录不存在：{root}', code='REPO_NOT_FOUND',
+                      next_command='创建该目录，或把 --repo 指向一个已有目录')
     return root
 
 
 def git_sha_optional(repo: Path) -> str | None:
     """Return HEAD for a working Git repo, or None for a plain workspace."""
-    p = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+    try:
+        p = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
     return p.stdout.strip() if p.returncode == 0 else None
 
 
 def git_sha(repo: Path) -> str:
     sha = git_sha_optional(repo)
     if not sha:
-        raise PMError('当前目录不是带 HEAD 提交的 Git 仓库；请指定有效的已提交仓库')
+        target = str(repo.resolve())
+        commands = [['git', '-C', target, 'init'], ['git', '-C', target, 'status']]
+        next_command = ' && '.join(subprocess.list2cmdline(command) if os.name == 'nt'
+                                   else shlex.join(command) for command in commands)
+        raise PMError('当前目录不是带 HEAD 提交的 Git 仓库；请先初始化并检查 git status，'
+                      '再只暂存明确允许的文件并提交基线',
+                      code='GIT_HEAD_REQUIRED',
+                      next_command=next_command)
     return sha
 
 
@@ -73,21 +95,23 @@ def safe_json(path: Path):
     try:
         return json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as e:
-        raise PMError(f'无法读取 JSON {path}：{e}') from e
+        raise PMError(f'无法读取 JSON {path}：{e}', code='JSON_READ_FAILED',
+                      next_command='检查文件存在、UTF-8 编码和 JSON 语法后重试') from e
 
 
 def json_text(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + '\n'
 
 
-def write_new(path: Path, content: str) -> bool:
+def write_new(path: Path, content: str | bytes) -> bool:
     """Atomic no-clobber; hardlink makes concurrent creators fail safely."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         return False
+    options = {'mode': 'wb'} if isinstance(content, bytes) else {'mode': 'w', 'encoding': 'utf-8'}
     temp_name = None
     try:
-        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, prefix='.pm-tmp-', delete=False) as f:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.pm-tmp-', delete=False, **options) as f:
             temp_name = f.name
             f.write(content)
             f.flush()
@@ -99,11 +123,14 @@ def write_new(path: Path, content: str) -> bool:
             return False
         except OSError:
             # Filesystems without hardlink support still need no-clobber semantics.
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            if isinstance(content, bytes):
+                flags |= getattr(os, 'O_BINARY', 0)
             try:
-                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                fd = os.open(path, flags)
             except FileExistsError:
                 return False
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            with os.fdopen(fd, **options) as f:
                 f.write(content)
             return True
     finally:
@@ -115,8 +142,8 @@ REPLACE_DEADLINE_SECONDS = 2.0
 _REPLACE_POLL_SECONDS = 0.02
 
 
-def _replace_with_retry(source: str, target: Path) -> None:
-    """``os.replace`` that survives a Windows sharing violation, bounded.
+def _rename_with_retry(source: str | Path, target: Path, *, overwrite: bool = False) -> None:
+    """Rename a staged file or directory, retrying Windows sharing violations.
 
     On Windows a rename onto a file another process still has open is refused
     with ``PermissionError`` (WinError 5): the reader does not have to be a
@@ -126,10 +153,11 @@ def _replace_with_retry(source: str, target: Path) -> None:
     and the last error propagates; a record is never reported as written when the
     replace actually failed.
     """
+    rename = os.replace if overwrite else os.rename
     deadline = time.monotonic() + REPLACE_DEADLINE_SECONDS
     while True:
         try:
-            os.replace(source, target)
+            rename(source, target)
             return
         except PermissionError:
             if time.monotonic() >= deadline:
@@ -137,16 +165,17 @@ def _replace_with_retry(source: str, target: Path) -> None:
             time.sleep(_REPLACE_POLL_SECONDS)
 
 
-def atomic_replace(path: Path, content: str) -> None:
+def atomic_replace(path: Path, content: str | bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    options = {'mode': 'wb'} if isinstance(content, bytes) else {'mode': 'w', 'encoding': 'utf-8'}
     name = None
     try:
-        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, prefix='.pm-tmp-', delete=False) as f:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.pm-tmp-', delete=False, **options) as f:
             name = f.name
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
-        _replace_with_retry(name, path)
+        _rename_with_retry(name, path, overwrite=True)
     finally:
         if name and os.path.exists(name):
             os.unlink(name)

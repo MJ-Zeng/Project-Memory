@@ -2,6 +2,45 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；版本号从 1.0.0 起表示本试点的首个发布门槛。历史以 Git 提交为准。
 
+## [Unreleased]
+
+当前本地候选构建使用 `1.3.0`，便于和已发布的 `1.2.1` 一起安装、升级和核对证据。公开发布事实以实际 tag 与 Release 为准。
+
+### 新增
+
+- `verify --covers` 支持使用单份收据逐项填写覆盖说明。待复核验证会出现在 `status`，方便维护者按提交和任务查看。
+- `verification review` 为维护者汇总指定验证的提交、摘要、判据覆盖、收据来源和复核阻塞项。
+- `execution-attestation request` 和 `attach` 为已生成的隔离收据接入仓库外签名。签名独立保存，已有收据及验证摘要保持一致。
+- `verification request` 与 `attach` 支持对必达标准逐项确认，导入受保护的覆盖复核签名后可用于目标评估。
+- `verification export` 与 `import` 将待复核草稿、Goal 判据、两份执行记录和关联收据交给同一提交的新检出，支持重复导入和冲突检查。
+- `verification export-result` 与 `import-result` 把覆盖复核和执行来源签名回传给持有原草稿的工作区。`goal evidence --all-confirmed` 一次登记签名确认的全部必达标准。
+- `verification preflight` 检查执行者的隔离后端或复核者的公钥与签名往返。`verification probe-request` 生成绑定当前提交和公钥的限时探测请求。
+- 可为执行来源配置独立受保护公钥。角色预检分别校验执行与复核签名，独立模式下由审批公钥校验人类执行例外。
+- `receipt export` 与 `import` 支持跨检出目录移交收据、日志、快照和已有的来源签名，并核对仓库身份和证据摘要。
+- `test-run --trusted` 支持通过 Bubblewrap 在 Linux 本机生成可移交、可签名的隔离收据。Windows 和 WSL2 保留原有后端。
+- 新快照在不同操作系统使用相同的路径顺序和摘要算法。旧版 Windows 与 POSIX 收据仍可按原摘要校验。
+- `doctor` 为已有 `docs/` 或 `doc/` 的仓库提供 overlay 接入命令。首次接入可通过 `--entry-doc` 绑定入口 Markdown，缺失时生成待核查草稿。
+- `test-run` 收据记录改动到验证耗时与 monotonic 命令执行时长；默认以被验证提交的 committer timestamp 为起点，也可用 `--changed-at` 显式指定。新增只读 `timing report`，汇总 JSON/Markdown 耗时指标并分流旧格式与无效收据。
+- 新增只读 `status` 与 `doctor`：从 canonical 记录派生一屏阻塞、下一步、入口新鲜度、验证效率和接入自检，不建立第二份事实，也不自动修复或执行测试。
+- 新增可选 `--response-profile compact` 与 `--json-errors`，为 Agent 提供明确标注的有损输出预算和结构化错误恢复信息；默认 `full` 与既有人类错误格式保持不变。
+- 新增可选 stdio MCP 适配器 `mcp`，只开放状态、词法检索和验证耗时三个只读工具，不提供写入、命令执行、审批或合并能力。
+- `finish --verification` 支持读取签名验证、执行收据和 Goal 证据生成收尾报告。维护者可以使用 `--scope local` 检查本地试点，PR 收尾还会核对同一仓库、同一提交的实时合并记录、CI 和提交审批。
+
+### 修复
+
+- 重复运行 `init` 沿用现有文档布局，补装工具与 Skill 时保留配置和入口。Windows PowerShell 快速开始和 `doctor` 恢复命令支持原生启动器。
+- 跨会话接续优先读取本次执行的最新检查点，并按实际恢复资料核对 Git 提交。
+- Windows 构建的 wheel 与 sdist 保留 POSIX 启动器的执行权限。Windows 深目录中的提交快照支持长路径，WSL 内隔离执行使用当前发行版的本地路径。
+- `status` 将历史批准目标和实际待安排执行的目标分别显示。发布构建在生成来源证明前核对 wheel、sdist 与版本 tag。
+- 仓库跟踪验证审计账本时，新验证仍会进入待复核队列。验证写入账本产生的变化不再导致该验证立即过期；其他受 Git 跟踪的改动仍会触发过期检查。
+- 状态、耗时与 MCP 读取在 Windows GBK stdin、目录联接或配置文件链接越界、畸形记录、极端数值、Git 缺失和时区排序场景下失败关闭或保持服务可用；MCP 单个请求异常不再终止服务；入口核查日期只接受完整 `YYYY-MM-DD`，避免把带时间的非法值误判为新鲜。
+- 产品与 Agent 契约收口：MCP 工具错误保留结构化 `PMError`，检索条数限制不再截掉条内证据，耗时 `limit` 只限制最近记录而不截断 `by_command`、`invalid` 与汇总；blocked Goal 的恢复动作、详情上限和总数保持一致，展示上限挤出活跃目标时 Markdown 明确提示；离线恢复命令改用当前解释器绝对路径与隔离式 vendored 启动，不再依赖裸 `python` 或 `PYTHONPATH`，vendored 自我同步改为切换新分发目录的提示；`sync-tooling` 拒绝源目录与目标目录相同。
+- 首次使用与恢复路径：恢复动作固定指向请求的绝对仓库路径并优先复用原生启动器，含空格路径与从其他目录执行已实测；不再建议 `git add .`，区分 Git 缺失和无 HEAD；`--json-errors` 同时覆盖参数错误（`INVALID_ARGUMENTS`），状态非法 `limit` 给出 `INVALID_LIMIT`；批准目标和入口核查提示消除歧义，文档与初始化生成的 CI 统一使用受信启动器或隔离加载；Git 恢复命令固定目标仓库，Skill 的 `pm.sh` 忽略宿主 `PYTHONPATH`，错误退出码与教程目录顺序已和真实行为对齐。
+- `test-run` 在收据写出后返回被验证命令的真实退出码；sdist 补齐 `.agents` Skill 镜像，解包后的镜像一致性与安装冒烟不再因漏打包失败。
+- 目标证据与跨平台收口：`goal evidence --kind test` 拒绝 `.pytest_cache/`、`.project-memory/cache/`、`__pycache__` 等临时缓存路径（`EPHEMERAL_EVIDENCE_PATH`），避免跨工作树或干净检出无法复核；`reconcile` 新增 `goal_invalid_evidence`（medium）显式暴露缺失或失效的 Goal 证据而不删除历史；Skill 辅助脚本 `pm.sh` 改用纯 POSIX 内建路径解析并在 `.gitattributes` 固定 LF 行尾，修复 Windows PowerShell 调起 Git `sh.exe` 时缺少 `dirname`/`basename` 及 CRLF 破坏 POSIX 解释器的问题；`audit` 日期解析与 `status`/`doctor` 对齐为严格 `YYYY-MM-DD`；`test-run` 模式拒绝接入 `--json-errors`（`TEST_RUN_MODE_REQUIRED` / `TEST_RUN_MODE_CONFLICT`，保持 exit 3）；执行收据持久化改用 `atomic_replace`；`status` 隔离提示同步覆盖 WSL2 与 Linux Bubblewrap；`GitHubReader` `User-Agent` 对齐当前包版本；同步更新架构与操作手册中滞后于 `1.3.0` 的描述。
+- 跨平台字节级交付与严格幂等：`init` 与 `sync-tooling` 改用原始字节复制/比对并支持 `atomic_replace` 字节写入，彻底修复 Windows `init` 把 `pm.sh` 改写为 CRLF 破坏目标仓库 POSIX 执行的问题；`setup.py` 与 `test.yml` 打包检查为 wheel/sdist 中的 `pm.sh` 固定 LF 校验与 `0o755` 可执行位；`goal evidence` 重复登记相同证据开启 `skip_unchanged=True` 并返回 `added` 布尔值，确保磁盘字节严格幂等；`execution.py` 快照清单与执行日志补齐 `atomic_replace` 原子写入；`doctor` 与 `sync-tooling` 显式检测并提示 `.project-memory/tooling` 被 `.gitignore` 忽略，避免向被忽略目录误推同步写入；`status` Markdown 在目标数超过 `--limit` 时显式提示未展开目标数量。
+- 高危缺陷修复复验闭环：`verify --resolves-defect` 将待消缺 ID 写入验证记录并纳入待签载荷；`verification review`/`export`/`request` 对本条 pass 复验已覆盖的 `fixed` 高危缺陷（且 `fixed_in_sha` 在目标提交历史中）不再死锁报 `OPEN_HIGH_DEFECTS`（`open` 或未覆盖缺陷仍严格阻断）；复核签名经受保护信任锚校验通过后，`verification attach` 与 `verification import-result` 自动将对应 `fixed` 缺陷升级为 `verified` 并绑定 `verified_by`（未签名草稿仍严格保持 `fixed`）。
+
 ## [1.2.1] — 2026-11-10（已发布：Tag `v1.2.1`、GitHub Release 与 6 枚公开制品）
 
 本版把 `v1.2.0` 之后进入 `dev/v1.0` 的治理收口、发布后文档对齐与受信启动器修复打包发布。核心是**已公开的 `v1.2.0` 制品在 Windows 默认 PATH 下会静默失败**：`bin/project-memory` 选中 Microsoft Store 占位别名时无任何输出地退出 49，而 README 正是让用户走这个入口。`v1.2.0` 的 tag 与 6 枚制品不移动、不重发，修复随本版发布。发布事实：annotated tag `v1.2.1`（对象 `4ab9b13f9c89cf9c565940ba7382f8f02cfa4cc1`）指向合并提交 `42d1ac9d7265a91fd0f1c68ccf0677ae0481fb48`，触发 release run `42938393414`，GitHub Release id 441130082 于 2026-11-11T01:27:42Z 公开，挂 6 枚资产；制品哈希、来源证明复核与端到端实测逐条记在 `docs/CURRENT_STATE.md`。抬头日期 `2026-11-10` 是发布内容合入主线之日，打 tag 与公开 Release 在 2026-11-11。

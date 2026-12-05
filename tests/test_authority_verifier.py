@@ -128,8 +128,8 @@ class VerifierIsNotEnvironmentSelectable(unittest.TestCase):
         used = set(re.findall(r'os\.environ\.get\(\s*([A-Za-z_][A-Za-z0-9_]*)',
                               source))
         self.assertEqual(
-            {'ANCHOR_ENV', 'APPROVAL_ANCHOR_ENV', 'TRUST_ANCHOR_JSON_ENV',
-             'APPROVAL_ANCHOR_JSON_ENV', 'CI_CONTEXT_ENV'},
+            {'ANCHOR_ENV', 'APPROVAL_ANCHOR_ENV', 'EXECUTION_ANCHOR_ENV', 'TRUST_ANCHOR_JSON_ENV',
+             'APPROVAL_ANCHOR_JSON_ENV', 'EXECUTION_ANCHOR_JSON_ENV', 'CI_CONTEXT_ENV'},
             used, 'authority 只允许读取固定的信任锚环境变量名字')
 
 
