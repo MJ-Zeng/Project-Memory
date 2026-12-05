@@ -2,9 +2,19 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；版本号从 1.0.0 起表示本试点的首个发布门槛。历史以 Git 提交为准。
 
-## [Unreleased]
+## [1.3.1] — 2026-12-05
+
+### 新增
+
+- 为仓库与分发产物补充 MIT 许可证：新增根目录 [`LICENSE`](LICENSE)，同步更新 `MANIFEST.in` 与 `pyproject.toml`（`license = { file = "LICENSE" }`），并在 `tests/test_packaging.py` 及 `.github/workflows/test.yml` 的 `packaging` 双平台作业中校验 `wheel` 与 `sdist` 均打包包含 `LICENSE`。
+- 优化团队首次接入与自检体验：
+  - `init` 在 `.project-memory/templates/` 自动生成不覆盖的 `AGENTS.snippet.md`（可并入项目根目录 `AGENTS.md` / `CLAUDE.md` 的协作规则片段）与只读 `mcp-config.json`（标准 `mcpServers` 客户端配置模板），在 `init_report` 返回 `onboarding` 结构化信息，并在 `overlay` 模式与未配置根目录 Agent 指南时给出对应人工接入提示。
+  - `doctor` 新增 `skill_install`（只读检测 `.agents` / `.claude` Skill 副本是否缺失、同步或发生本地漂移，从不覆盖用户定制）、`trusted_isolation`（按主机环境快速提示 WSL2 / Linux Bubblewrap / macOS fail-closed 边界）与 `trust_anchors`（汇总三角色外部信任锚就绪情况）三项诊断，在 `onboarding` 与 Markdown「## 团队与 Agent 接入引导」小节直接输出适配当前环境（原生启动器或 `-I -P` 隔离回退）的只读 MCP 客户端配置 JSON 与团队接入建议。
+
+### 文档与发布准备
 
 - 发布后按当前源码（25 个 CLI 主命令、只读 MCP、WSL2/Bubblewrap/无 Git/macOS 边界）对齐 `README.md`、`docs/CURRENT_STATE.md`、`docs/OPERATIONS.zh-CN.md`、`docs/ARCHITECTURE.zh-CN.md`、`docs/TUTORIAL.zh-CN.md` 与 `CHANGELOG.md`，并补齐 `v1.3.0` 公开 Release 事实与托管 CI 证据。
+- 更新 `docs/TUTORIAL.zh-CN.md`、Skill 参考文档与回归测试，勾除「尚无 LICENSE」待办并补充 `init` / `doctor` 团队接入引导契约。
 
 ## [1.3.0] — 2026-12-05（已发布：Tag `v1.3.0`、GitHub Release 与 6 枚公开制品）
 

@@ -16,13 +16,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from project_memory import cli
+from project_memory import cli, linux_exec, trusted_exec
 from project_memory.agent_contract import compact_payload, output_stats
 from project_memory.bootstrap import init
 from project_memory.common import PMError, ensure_inside_repo, git_sha
 from project_memory.coordination import COVERAGE_REVIEW_STATUSES, create_goal, start_run
 from project_memory.execution import create_snapshot, resolve_commit, run_command
-from project_memory.experience import doctor_report, status_markdown, status_report
+from project_memory.experience import (_trusted_isolation_check, doctor_markdown,
+                                       doctor_report, status_markdown, status_report)
 from project_memory.knowledge import load_config
 from project_memory.timing import timing_report
 
@@ -1038,6 +1039,94 @@ class ProductExperienceTest(unittest.TestCase):
         code, stdout, stderr = self.invoke('start', '--repo', str(self.repo))
         self.assertEqual((code, stdout), (1, ''))
         self.assertIn('下一步：', stderr)
+
+    def test_doctor_reports_skill_install_states_and_never_overwrites(self):
+        init(self.repo, 'none')
+        report_none = doctor_report(self.repo)
+        skill_none = next(c for c in report_none['checks'] if c['id'] == 'skill_install')
+        self.assertEqual(skill_none['status'], 'info')
+        self.assertIsNone(skill_none['next_command'])
+        self.assertEqual(report_none['onboarding']['skills'], {'agents': 'missing', 'claude': 'missing'})
+
+        init(self.repo, 'agents')
+        report_agents = doctor_report(self.repo)
+        skill_agents = next(c for c in report_agents['checks'] if c['id'] == 'skill_install')
+        self.assertEqual(skill_agents['status'], 'pass')
+        self.assertIsNone(skill_agents['next_command'])
+        self.assertEqual(report_agents['onboarding']['skills'], {'agents': 'synced', 'claude': 'missing'})
+
+        skill_md = self.repo / '.agents/skills/project-memory/SKILL.md'
+        skill_md.write_text(skill_md.read_text(encoding='utf-8') + '\n<!-- custom -->\n', encoding='utf-8')
+        report_drift = doctor_report(self.repo)
+        skill_drift = next(c for c in report_drift['checks'] if c['id'] == 'skill_install')
+        self.assertEqual(skill_drift['status'], 'warn')
+        self.assertIsNone(skill_drift['next_command'])
+        self.assertEqual(report_drift['onboarding']['skills']['agents'], 'drifted')
+        self.assertIn('<!-- custom -->', skill_md.read_text(encoding='utf-8'))
+
+    def test_doctor_reports_platform_isolation_trust_anchors_and_mcp_onboarding(self):
+        init(self.repo, 'both')
+        host_doc = doctor_report(self.repo)
+        host_iso = next(c for c in host_doc['checks'] if c['id'] == 'trusted_isolation')
+        self.assertIn(host_iso['status'], {'pass', 'info'})
+        self.assertIsNone(host_iso['next_command'])
+
+        with mock.patch('project_memory.experience.sys.platform', 'darwin'):
+            darwin_iso = _trusted_isolation_check()
+        self.assertEqual(darwin_iso['status'], 'info')
+        self.assertIn('macOS', darwin_iso['detail'])
+        self.assertIsNone(darwin_iso['next_command'])
+
+        with mock.patch('project_memory.experience.sys.platform', 'linux'), \
+             mock.patch('project_memory.experience.trusted_exec._native_wsl_distro', return_value=None), \
+             mock.patch.dict(os.environ, {linux_exec.DISABLE_ENV: '1'}, clear=False):
+            linux_iso = _trusted_isolation_check()
+        self.assertEqual(linux_iso['status'], 'info')
+        self.assertIn('Bubblewrap', linux_iso['detail'])
+
+        env_clean = {k: v for k, v in os.environ.items()
+                     if k != trusted_exec.DISABLE_ENV}
+        env_clean[trusted_exec.WSL_EXE_ENV] = 'C:\\Windows\\System32\\wsl.exe'
+        with mock.patch('project_memory.experience.sys.platform', 'win32'), \
+             mock.patch.dict(os.environ, env_clean, clear=True):
+            win_iso = _trusted_isolation_check()
+        self.assertEqual(win_iso['status'], 'pass')
+        self.assertIn('WSL', win_iso['detail'])
+
+        with mock.patch('project_memory.experience.authority.load_anchor',
+                        side_effect=[(None, '未配置'), (None, '未配置')]), \
+             mock.patch('project_memory.experience.authority.separate_execution_anchor_configured',
+                        return_value=False):
+            no_anchor_doc = doctor_report(self.repo)
+        anchor_info = next(c for c in no_anchor_doc['checks'] if c['id'] == 'trust_anchors')
+        self.assertEqual(anchor_info['status'], 'info')
+        self.assertFalse(no_anchor_doc['onboarding']['anchors']['reviewer']['trusted'])
+
+        with mock.patch('project_memory.experience.authority.load_anchor',
+                        side_effect=[({'anchor_id': 'ANCHOR-TEST'}, 'ok'), (None, '未配置')]), \
+             mock.patch('project_memory.experience.authority.separate_execution_anchor_configured',
+                        return_value=False):
+            with_anchor_doc = doctor_report(self.repo)
+        anchor_pass = next(c for c in with_anchor_doc['checks'] if c['id'] == 'trust_anchors')
+        self.assertEqual(anchor_pass['status'], 'pass')
+        self.assertEqual(with_anchor_doc['onboarding']['anchors']['reviewer'],
+                         {'trusted': True, 'anchor_id': 'ANCHOR-TEST', 'reason': 'ok'})
+
+        with self.without_installed_cli():
+            fallback_doc = doctor_report(self.repo)
+        mcp = fallback_doc['onboarding']['mcp_server']
+        self.assertEqual(mcp['command'], sys.executable)
+        self.assertEqual(mcp['args'][:2], ['-I', '-P'])
+        self.assertIn('mcp', mcp['args'])
+        self.assertEqual(set(mcp['config_json']['mcpServers']['project-memory']), {'command', 'args'})
+        md = doctor_markdown(fallback_doc)
+        self.assertIn('## 团队与 Agent 接入引导', md)
+        self.assertIn('.project-memory/templates/AGENTS.snippet.md', md)
+        self.assertIn('"mcpServers"', md)
+
+        (self.repo / 'AGENTS.md').write_text('Always use project-memory.\n', encoding='utf-8')
+        md_with_guide = doctor_markdown(doctor_report(self.repo))
+        self.assertIn('已引用 `project-memory`', md_with_guide)
 
 
 class AgentContractTest(unittest.TestCase):

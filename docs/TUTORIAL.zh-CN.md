@@ -733,7 +733,7 @@ audit --scope current --fail-on high
 
 分发已正式发布：Tag、GitHub Release、公开制品与构建来源证明、双平台 CI 必需检查、签名审批门禁都已就位。当前发布基线与逐条事实只写在 [CURRENT_STATE.md](CURRENT_STATE.md)，本文不复述版本号。下面是仍然成立的缺口，对外表述时不要越过它们：
 
-- [ ] 选择 LICENSE。当前分发仍没有许可证文件。
+- [x] 已在仓库根目录补充 MIT 许可证（`LICENSE`），并通过 `MANIFEST.in` 与打包元数据随 `wheel` / `sdist` 发布。
 - [ ] 补测 Python 3.11 与 macOS。现有实测覆盖 Python 3.12（hosted CI Windows/Ubuntu）与 Python 3.14.4（WSL Ubuntu Linux + Bubblewrap）；`3.11` 与 macOS 实跑尚未验证，且 macOS 当前无 `--trusted` 原生隔离后端。
 - [ ] 断电与崩溃恢复没有实测证据；写入的原子替换/no-clobber 语义有测试，掉电没有。
 - [ ] 语义检索没有在真实模型上验证；默认只保证词法检索。

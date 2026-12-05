@@ -1,4 +1,4 @@
-include README.md CHANGELOG.md pyproject.toml setup.py _project_memory_launcher.py
+include LICENSE README.md CHANGELOG.md pyproject.toml setup.py _project_memory_launcher.py
 recursive-include bin *
 recursive-include skill *
 recursive-include tests *.py

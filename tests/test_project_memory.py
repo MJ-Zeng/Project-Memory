@@ -156,6 +156,44 @@ class ProjectMemoryTest(unittest.TestCase):
         self.assertFalse((self.repo / '.agents/skills/project-memory').exists())
         self.assertFalse((self.repo / '.project-memory').exists())
 
+    def test_init_scaffolds_onboarding_templates_and_metadata(self):
+        first = init(self.repo, 'agents')
+        snippet_rel = '.project-memory/templates/AGENTS.snippet.md'
+        mcp_rel = '.project-memory/templates/mcp-config.json'
+        self.assertIn(snippet_rel, first['created'])
+        self.assertIn(mcp_rel, first['created'])
+        self.assertTrue((self.repo / snippet_rel).is_file())
+        mcp_cfg = json.loads((self.repo / mcp_rel).read_text(encoding='utf-8'))
+        self.assertEqual(mcp_cfg['mcpServers']['project-memory'],
+                         {'command': 'project-memory', 'args': ['mcp', '--repo', '<替换为仓库本地绝对路径>']})
+        self.assertFalse(first['onboarding']['agents_guide_present'])
+        self.assertEqual(first['onboarding']['templates']['agents_snippet'], snippet_rel)
+        self.assertEqual(first['onboarding']['templates']['mcp_config'], mcp_rel)
+        self.assertEqual(first['onboarding']['mcp_server']['tools'],
+                         ['project_status', 'project_search', 'verification_timing'])
+        self.assertTrue(any('AGENTS.snippet.md' in item and 'mcp-config.json' in item
+                            for item in first['manual_actions']))
+
+        (self.repo / snippet_rel).write_text('# custom team snippet\n', encoding='utf-8')
+        (self.repo / 'AGENTS.md').write_text('# Repo Guide\nUse project-memory.\n', encoding='utf-8')
+        second = init(self.repo, 'agents')
+        self.assertEqual(second['created'], [])
+        self.assertIn(snippet_rel, second['skipped_existing'])
+        self.assertIn(mcp_rel, second['skipped_existing'])
+        self.assertEqual((self.repo / snippet_rel).read_text(encoding='utf-8'), '# custom team snippet\n')
+        self.assertTrue(second['onboarding']['agents_guide_present'])
+        self.assertFalse(any('AGENTS.snippet.md' in item for item in second['manual_actions']))
+
+        with tempfile.TemporaryDirectory() as raw_overlay:
+            overlay_repo = Path(raw_overlay)
+            (overlay_repo / 'doc/new_doc').mkdir(parents=True)
+            (overlay_repo / 'doc/new_doc/guide.md').write_text('# Legacy Docs\n', encoding='utf-8')
+            overlay = init(overlay_repo, 'none', profile='overlay', docs_root='doc/new_doc')
+        self.assertIn(snippet_rel, overlay['created'])
+        self.assertIn(mcp_rel, overlay['created'])
+        self.assertTrue(any('audit --repo . --scope current --fail-on high' in item
+                            for item in overlay['manual_actions']))
+
     def test_sync_tooling_is_dry_run_then_updates_without_deleting_extra(self):
         init(self.repo, 'none')
         vendored = self.repo / '.project-memory/tooling/project_memory/cli.py'
