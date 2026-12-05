@@ -46,7 +46,7 @@
   "outcome": "在可复核的 CI、生产信任锚和真实团队试点基础上，将 1.3.0 候选版推进到可持续使用的正式版本。",
   "owner": "PM-01",
   "prs": [],
-  "revision": 11,
+  "revision": 12,
   "schema_version": "1.2",
   "status": "active",
   "success_criteria": [
@@ -63,6 +63,12 @@
           "kind": "test",
           "note": "本地 Windows 全量测试（PROJECT_MEMORY_REQUIRE_OPENSSL=1）：601 passed, 5 skipped, 115 subtests passed (exit 0)，作为跨检出可复核的本地阶段证据；仍需干净 hosted CI 的 Windows/Ubuntu 测试与打包日志。",
           "ref": ".project-memory/evidence/G-PM-1.3-C1-windows-full-pytest.log"
+        },
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "本地 WSL Ubuntu Linux（Python 3.14.4 + OpenSSL 3.5.5 + Bubblewrap 0.11.1）跨平台验证与 286 项 POSIX/OpenSSL 测试通过（exit 0），作为本地阶段证据；仍需 GitHub hosted CI 的 Windows/Ubuntu 全量矩阵日志。",
+          "ref": ".project-memory/evidence/G-PM-1.3-MATURITY-LINUX-WSL-verification.log"
         }
       ],
       "id": "C1",
@@ -126,5 +132,5 @@
     }
   ],
   "title": "Project Memory 1.3.0 发布与真实试点",
-  "updated_at": "2026-12-05T05:14:58+00:00"
+  "updated_at": "2026-12-05T06:04:07+00:00"
 }

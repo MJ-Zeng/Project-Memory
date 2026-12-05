@@ -433,11 +433,18 @@ def status_markdown(report: dict) -> str:
         '', '## 目标与推进',
     ]
     progressing = [goal for goal in report['goals'] if goal['status'] != 'blocked']
+    total_progressing = (summary['active_goals'] + summary['proposed_goals']
+                         + summary['approved_goals'])
     if progressing:
         for goal in progressing:
             run = '有活跃执行' if goal['has_active_run'] else '无活跃执行'
             lines.append(f'- `{goal["id"]}` {goal["title"]} — {goal["status"]}，{goal["owner"]}，{run}')
-    elif summary['active_goals'] or summary['approved_goals'] or summary['proposed_goals']:
+        omitted = total_progressing - len(progressing)
+        if omitted > 0:
+            lines.append(
+                f'- 另有 {omitted} 个目标未展开（当前 --limit 仅展示前 {len(report["goals"])} 项；'
+                '调大 --limit 查看全部）。')
+    elif total_progressing:
         lines.append(
             f'- 有 {summary["active_goals"]} 个活跃目标、{summary["proposed_goals"]} 个待批准目标、'
             f'{summary["approved_goals"]} 个已批准目标，'

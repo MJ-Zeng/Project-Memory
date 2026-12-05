@@ -268,7 +268,8 @@ class ProductExperienceTest(unittest.TestCase):
     def test_initialized_offline_repo_uses_vendored_cli_in_recovery_actions(self):
         self.configure_fresh_entry()
         init(self.repo, 'none')
-        with self.without_installed_cli():
+        with self.without_installed_cli(), \
+                mock.patch('project_memory.experience.importlib.util.find_spec', return_value=object()):
             report = status_report(self.repo)
             doctor = doctor_report(self.repo)
         status_action = next(action for action in doctor['next_actions']

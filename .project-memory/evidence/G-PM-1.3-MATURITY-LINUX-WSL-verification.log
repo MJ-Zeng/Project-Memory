@@ -1,0 +1,597 @@
+# Project Memory 1.3.x Linux (WSL Ubuntu) Native Verification
+generated_at=2026-12-05T05:51:33+00:00
+base_head=1a4c01d87e53ec70065e1608b787f2d943e2560a
+
+windows_built_wheel=project_memory_skill-1.3.0-py3-none-any.whl bytes=269365 sha256=0b9ddd2279568404e078db2c15edbf5efec6bc7b024c410f64333c7623563f98
+windows_built_sdist=project_memory_skill-1.3.0.tar.gz bytes=594320 sha256=50c62dda9ffca23f90f0a34cf4c479af460cbd74090784dbd0b917ea379c8064
+--- Linux stdout ---
+=== LINUX ENV ===
+Linux LAPTOP-KNMD5U8F 6.18.33.2-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Thu Jun 18 21:54:43 UTC 2026 x86_64 GNU/Linux
+Python 3.14.4
+OpenSSL 3.5.5 27 Jan 2026 (Library: OpenSSL 3.5.5 27 Jan 2026)
+bubblewrap 0.11.1
+=== 1. EXTRACT WINDOWS-BUILT SDIST & CHECK EXEC BITS + LF ===
+sdist_exec_bits_on_linux=PASS
+=== 2. VERIFY & INSTALL WINDOWS-BUILT WHEEL INTO CLEAN LINUX VENV (STDLIB, NO ENSUREPIP) ===
+linux_wheel_posix_unpack_and_exec_bits=PASS
+project-memory 1.3.0
+linux_init_pm_sh_executable=PASS
+project-memory 1.3.0
+linux_direct_pm_sh_execution=PASS
+linux_audit_and_doctor=PASS
+=== 3. LINUX BUBBLEWRAP TRUSTED TEST-RUN ===
+linux_bwrap_test_run_exit=0
+linux_bwrap_mode=linux-user-mount-pid-net-namespace trust=isolated_local_attestation exit=0
+=== 4. LINUX POSIX + OPENSSL UNITTEST SUITE FROM EXTRACTED SDIST ===
+{
+  "base_sha": "2d52d454563268084f6d1028ec964599d7686d1c",
+  "blockers": [
+    "goal_criteria"
+  ],
+  "close_issue_automatically": false,
+  "evidence_levels": {
+    "ci": "none",
+    "knowledge_audit": "locally_observed",
+    "pr_merge": "none",
+    "review": "none",
+    "tests": "externally_verified"
+  },
+  "gates": [
+    {
+      "detail": "已核验执行来源和收据 EXE-458ddca05527ab2fd5c5",
+      "id": "test_evidence_present",
+      "status": "pass"
+    },
+    {
+      "detail": "已核验签名验证 VER-0359d18a90b2",
+      "id": "independent_verification",
+      "status": "pass"
+    },
+    {
+      "detail": "目标状态为 insufficient_evidence，待登记或核对 C1, C2",
+      "id": "goal_criteria",
+      "status": "unknown"
+    },
+    {
+      "detail": "已观察到规范文档更新，内容待人工审查",
+      "id": "docs_impact",
+      "status": "pass"
+    },
+    {
+      "detail": "当前文档审计有 0 项高严重度问题",
+      "id": "knowledge_audit",
+      "status": "pass"
+    }
+  ],
+  "generated_at": "2026-12-05T05:52:04+00:00",
+  "goal": {
+    "blocking_criteria": [
+      "C1",
+      "C2"
+    ],
+    "criteria_without_this_verification": [
+      "C1",
+      "C2"
+    ],
+    "id": "G-1",
+    "open_high_defects": [],
+    "status": "insufficient_evidence"
+  },
+  "kind": "completion_report",
+  "next_actions": [
+    "运行 project-memory goal evidence --id G-1 --all-confirmed --kind verification --ref VER-0359d18a90b2"
+  ],
+  "pr_number": null,
+  "recommendation": "do_not_close",
+  "schema_version": "1.1",
+  "scope": "local",
+  "task": "325",
+  "verification": {
+    "anchor_id": "b2-test-anchor",
+    "authority_reason": "signature verified",
+    "authority_status": "trusted",
+    "blockers": [],
+    "confirmed_criteria": [
+      "C1",
+      "C2"
+    ],
+    "goal_id": "G-1",
+    "id": "VER-0359d18a90b2",
+    "receipt_id": "EXE-458ddca05527ab2fd5c5",
+    "target_head_sha": "2d52d454563268084f6d1028ec964599d7686d1c"
+  }
+}
+{
+  "base_sha": "2d52d454563268084f6d1028ec964599d7686d1c",
+  "blockers": [],
+  "close_issue_automatically": false,
+  "evidence_levels": {
+    "ci": "none",
+    "knowledge_audit": "locally_observed",
+    "pr_merge": "none",
+    "review": "none",
+    "tests": "externally_verified"
+  },
+  "gates": [
+    {
+      "detail": "已核验执行来源和收据 EXE-458ddca05527ab2fd5c5",
+      "id": "test_evidence_present",
+      "status": "pass"
+    },
+    {
+      "detail": "已核验签名验证 VER-0359d18a90b2",
+      "id": "independent_verification",
+      "status": "pass"
+    },
+    {
+      "detail": "目标必达标准已登记本次验证",
+      "id": "goal_criteria",
+      "status": "pass"
+    },
+    {
+      "detail": "已观察到规范文档更新，内容待人工审查",
+      "id": "docs_impact",
+      "status": "pass"
+    },
+    {
+      "detail": "当前文档审计有 0 项高严重度问题",
+      "id": "knowledge_audit",
+      "status": "pass"
+    }
+  ],
+  "generated_at": "2026-12-05T05:52:04+00:00",
+  "goal": {
+    "blocking_criteria": [],
+    "criteria_without_this_verification": [],
+    "id": "G-1",
+    "open_high_defects": [],
+    "status": "satisfied"
+  },
+  "kind": "completion_report",
+  "next_actions": [],
+  "pr_number": null,
+  "recommendation": "ready_for_local_review",
+  "schema_version": "1.1",
+  "scope": "local",
+  "task": "325",
+  "verification": {
+    "anchor_id": "b2-test-anchor",
+    "authority_reason": "signature verified",
+    "authority_status": "trusted",
+    "blockers": [],
+    "confirmed_criteria": [
+      "C1",
+      "C2"
+    ],
+    "goal_id": "G-1",
+    "id": "VER-0359d18a90b2",
+    "receipt_id": "EXE-458ddca05527ab2fd5c5",
+    "target_head_sha": "2d52d454563268084f6d1028ec964599d7686d1c"
+  }
+}
+{
+  "base_sha": "2d52d454563268084f6d1028ec964599d7686d1c",
+  "blockers": [
+    "test_evidence_present",
+    "independent_verification",
+    "goal_criteria",
+    "docs_impact"
+  ],
+  "close_issue_automatically": false,
+  "evidence_levels": {
+    "ci": "none",
+    "knowledge_audit": "locally_observed",
+    "pr_merge": "none",
+    "review": "none",
+    "tests": "none"
+  },
+  "gates": [
+    {
+      "detail": "执行证据或提交绑定待处理，请查看验证阻塞项",
+      "id": "test_evidence_present",
+      "status": "unknown"
+    },
+    {
+      "detail": "需要当前提交的独立验证及完整覆盖签名",
+      "id": "independent_verification",
+      "status": "unknown"
+    },
+    {
+      "detail": "先核对当前签名验证，再评估对应目标",
+      "id": "goal_criteria",
+      "status": "unknown"
+    },
+    {
+      "detail": "验证范围内未观察到规范文档更新",
+      "id": "docs_impact",
+      "status": "unknown"
+    },
+    {
+      "detail": "当前文档审计有 0 项高严重度问题",
+      "id": "knowledge_audit",
+      "status": "pass"
+    }
+  ],
+  "generated_at": "2026-12-05T05:52:04+00:00",
+  "kind": "completion_report",
+  "next_actions": [
+    "运行 project-memory verification preflight --role reviewer 检查复核公钥",
+    "核对文档范围，或选择 --docs-impact not-applicable 并说明理由"
+  ],
+  "pr_number": null,
+  "recommendation": "do_not_close",
+  "schema_version": "1.1",
+  "scope": "local",
+  "task": "325",
+  "verification": {
+    "anchor_id": null,
+    "authority_reason": "missing local anchor",
+    "authority_status": "unconfigured",
+    "blockers": [
+      {
+        "code": "AUTHORITY_REVIEW_PENDING",
+        "message": "仍需授权复核者确认各标准的覆盖并签署验证记录"
+      },
+      {
+        "code": "EXECUTION_PROVENANCE_REQUIRED",
+        "criterion_id": "C1",
+        "message": "来源不可信：attestation 签名未通过（unconfigured：missing local anchor）"
+      },
+      {
+        "code": "EXECUTION_PROVENANCE_REQUIRED",
+        "criterion_id": "C2",
+        "message": "人类例外缺失：例外签名未通过（unconfigured：missing local anchor）"
+      },
+      {
+        "code": "PRIMARY_PROVENANCE_REQUIRED",
+        "criterion_id": "C2",
+        "message": "现有证据验收还要求主收据覆盖此标准的执行来源"
+      }
+    ],
+    "confirmed_criteria": [],
+    "goal_id": "G-1",
+    "id": "VER-0359d18a90b2",
+    "receipt_id": "EXE-458ddca05527ab2fd5c5",
+    "target_head_sha": "2d52d454563268084f6d1028ec964599d7686d1c"
+  }
+}
+{
+  "base_sha": "2d52d454563268084f6d1028ec964599d7686d1c",
+  "blockers": [],
+  "close_issue_automatically": false,
+  "evidence_levels": {
+    "ci": "locally_observed",
+    "knowledge_audit": "locally_observed",
+    "pr_merge": "locally_observed",
+    "review": "human_approved",
+    "tests": "externally_verified"
+  },
+  "gates": [
+    {
+      "detail": "已查询到验证提交所属 PR 的合并记录",
+      "id": "pr_merge_evidence",
+      "status": "pass"
+    },
+    {
+      "detail": "实时 CI 状态为 success",
+      "id": "ci_evidence",
+      "status": "pass"
+    },
+    {
+      "detail": "已核验提交审批 APR-a4d1f70d91b8",
+      "id": "review_attestation",
+      "status": "pass"
+    },
+    {
+      "detail": "已核验执行来源和收据 EXE-458ddca05527ab2fd5c5",
+      "id": "test_evidence_present",
+      "status": "pass"
+    },
+    {
+      "detail": "已核验签名验证 VER-0359d18a90b2",
+      "id": "independent_verification",
+      "status": "pass"
+    },
+    {
+      "detail": "目标必达标准已登记本次验证",
+      "id": "goal_criteria",
+      "status": "pass"
+    },
+    {
+      "detail": "已观察到规范文档更新，内容待人工审查",
+      "id": "docs_impact",
+      "status": "pass"
+    },
+    {
+      "detail": "当前文档审计有 0 项高严重度问题",
+      "id": "knowledge_audit",
+      "status": "pass"
+    }
+  ],
+  "generated_at": "2026-12-05T05:52:04+00:00",
+  "goal": {
+    "blocking_criteria": [],
+    "criteria_without_this_verification": [],
+    "id": "G-1",
+    "open_high_defects": [],
+    "status": "satisfied"
+  },
+  "kind": "completion_report",
+  "next_actions": [],
+  "pr_number": 7,
+  "recommendation": "ready_for_human_verification",
+  "schema_version": "1.1",
+  "scope": "pull-request",
+  "task": "325",
+  "verification": {
+    "anchor_id": "b2-test-anchor",
+    "authority_reason": "signature verified",
+    "authority_status": "trusted",
+    "blockers": [],
+    "confirmed_criteria": [
+      "C1",
+      "C2"
+    ],
+    "goal_id": "G-1",
+    "id": "VER-0359d18a90b2",
+    "receipt_id": "EXE-458ddca05527ab2fd5c5",
+    "target_head_sha": "2d52d454563268084f6d1028ec964599d7686d1c"
+  }
+}
+{
+  "base_sha": "2d52d454563268084f6d1028ec964599d7686d1c",
+  "blockers": [
+    "review_attestation"
+  ],
+  "close_issue_automatically": false,
+  "evidence_levels": {
+    "ci": "locally_observed",
+    "knowledge_audit": "locally_observed",
+    "pr_merge": "locally_observed",
+    "review": "none",
+    "tests": "externally_verified"
+  },
+  "gates": [
+    {
+      "detail": "已查询到验证提交所属 PR 的合并记录",
+      "id": "pr_merge_evidence",
+      "status": "pass"
+    },
+    {
+      "detail": "实时 CI 状态为 success",
+      "id": "ci_evidence",
+      "status": "pass"
+    },
+    {
+      "detail": "审批记录不合规：kind 不是 approval_event",
+      "id": "review_attestation",
+      "status": "unknown"
+    },
+    {
+      "detail": "已核验执行来源和收据 EXE-458ddca05527ab2fd5c5",
+      "id": "test_evidence_present",
+      "status": "pass"
+    },
+    {
+      "detail": "已核验签名验证 VER-0359d18a90b2",
+      "id": "independent_verification",
+      "status": "pass"
+    },
+    {
+      "detail": "目标必达标准已登记本次验证",
+      "id": "goal_criteria",
+      "status": "pass"
+    },
+    {
+      "detail": "已观察到规范文档更新，内容待人工审查",
+      "id": "docs_impact",
+      "status": "pass"
+    },
+    {
+      "detail": "当前文档审计有 0 项高严重度问题",
+      "id": "knowledge_audit",
+      "status": "pass"
+    }
+  ],
+  "generated_at": "2026-12-05T05:52:04+00:00",
+  "goal": {
+    "blocking_criteria": [],
+    "criteria_without_this_verification": [],
+    "id": "G-1",
+    "open_high_defects": [],
+    "status": "satisfied"
+  },
+  "kind": "completion_report",
+  "next_actions": [
+    "使用 --approval-record 提供受保护审批方签署的提交审批"
+  ],
+  "pr_number": 7,
+  "recommendation": "do_not_close",
+  "schema_version": "1.1",
+  "scope": "pull-request",
+  "task": "325",
+  "verification": {
+    "anchor_id": "b2-test-anchor",
+    "authority_reason": "signature verified",
+    "authority_status": "trusted",
+    "blockers": [],
+    "confirmed_criteria": [
+      "C1",
+      "C2"
+    ],
+    "goal_id": "G-1",
+    "id": "VER-0359d18a90b2",
+    "receipt_id": "EXE-458ddca05527ab2fd5c5",
+    "target_head_sha": "2d52d454563268084f6d1028ec964599d7686d1c"
+  }
+}
+{
+  "base_sha": "2d52d454563268084f6d1028ec964599d7686d1c",
+  "blockers": [
+    "ci_evidence",
+    "review_attestation"
+  ],
+  "close_issue_automatically": false,
+  "evidence_levels": {
+    "ci": "none",
+    "knowledge_audit": "locally_observed",
+    "pr_merge": "locally_observed",
+    "review": "none",
+    "tests": "externally_verified"
+  },
+  "gates": [
+    {
+      "detail": "已查询到验证提交所属 PR 的合并记录",
+      "id": "pr_merge_evidence",
+      "status": "pass"
+    },
+    {
+      "detail": "需要验证提交的完整实时 CI 结果",
+      "id": "ci_evidence",
+      "status": "unknown"
+    },
+    {
+      "detail": "审批记录不合规：kind 不是 approval_event",
+      "id": "review_attestation",
+      "status": "unknown"
+    },
+    {
+      "detail": "已核验执行来源和收据 EXE-458ddca05527ab2fd5c5",
+      "id": "test_evidence_present",
+      "status": "pass"
+    },
+    {
+      "detail": "已核验签名验证 VER-0359d18a90b2",
+      "id": "independent_verification",
+      "status": "pass"
+    },
+    {
+      "detail": "目标必达标准已登记本次验证",
+      "id": "goal_criteria",
+      "status": "pass"
+    },
+    {
+      "detail": "已观察到规范文档更新，内容待人工审查",
+      "id": "docs_impact",
+      "status": "pass"
+    },
+    {
+      "detail": "当前文档审计有 0 项高严重度问题",
+      "id": "knowledge_audit",
+      "status": "pass"
+    }
+  ],
+  "generated_at": "2026-12-05T05:52:04+00:00",
+  "goal": {
+    "blocking_criteria": [],
+    "criteria_without_this_verification": [],
+    "id": "G-1",
+    "open_high_defects": [],
+    "status": "satisfied"
+  },
+  "kind": "completion_report",
+  "next_actions": [
+    "核对 PR 验证提交的 CI 检查并重试",
+    "使用 --approval-record 提供受保护审批方签署的提交审批"
+  ],
+  "pr_number": 7,
+  "recommendation": "do_not_close",
+  "schema_version": "1.1",
+  "scope": "pull-request",
+  "task": "325",
+  "verification": {
+    "anchor_id": "b2-test-anchor",
+    "authority_reason": "signature verified",
+    "authority_status": "trusted",
+    "blockers": [],
+    "confirmed_criteria": [
+      "C1",
+      "C2"
+    ],
+    "goal_id": "G-1",
+    "id": "VER-0359d18a90b2",
+    "receipt_id": "EXE-458ddca05527ab2fd5c5",
+    "target_head_sha": "2d52d454563268084f6d1028ec964599d7686d1c"
+  }
+}
+{
+  "base_sha": "2d52d454563268084f6d1028ec964599d7686d1c",
+  "blockers": [
+    "test_evidence_present",
+    "independent_verification",
+    "goal_criteria"
+  ],
+  "close_issue_automatically": false,
+  "evidence_levels": {
+    "ci": "none",
+    "knowledge_audit": "locally_observed",
+    "pr_merge": "none",
+    "review": "none",
+    "tests": "none"
+  },
+  "gates": [
+    {
+      "detail": "执行证据或提交绑定待处理，请查看验证阻塞项",
+      "id": "test_evidence_present",
+      "status": "unknown"
+    },
+    {
+      "detail": "需要当前提交的独立验证及完整覆盖签名",
+      "id": "independent_verification",
+      "status": "unknown"
+    },
+    {
+      "detail": "先核对当前签名验证，再评估对应目标",
+      "id": "goal_criteria",
+      "status": "unknown"
+    },
+    {
+      "detail": "已观察到规范文档更新，内容待人工审查",
+      "id": "docs_impact",
+      "status": "pass"
+    },
+    {
+      "detail": "当前文档审计有 0 项高严重度问题",
+      "id": "knowledge_audit",
+      "status": "pass"
+    }
+  ],
+  "generated_at": "2026-12-05T05:52:04+00:00",
+  "kind": "completion_report",
+  "next_actions": [
+    "运行 project-memory verification review --task 325 --id VER-0359d18a90b2"
+  ],
+  "pr_number": null,
+  "recommendation": "do_not_close",
+  "schema_version": "1.1",
+  "scope": "local",
+  "task": "325",
+  "verification": {
+    "anchor_id": "b2-test-anchor",
+    "authority_reason": "signature verified",
+    "authority_status": "trusted",
+    "blockers": [
+      {
+        "code": "VERIFICATION_INPUTS_STALE",
+        "message": "执行、判据、工作树、日志或收据与记录不再一致"
+      }
+    ],
+    "confirmed_criteria": [],
+    "goal_id": "G-1",
+    "id": "VER-0359d18a90b2",
+    "receipt_id": "EXE-458ddca05527ab2fd5c5",
+    "target_head_sha": "2d52d454563268084f6d1028ec964599d7686d1c"
+  }
+}
+negative-control before: satisfied=True status=satisfied
+negative-control removed: satisfied=False status=insufficient_evidence
+negative-control restored: satisfied=True status=satisfied
+LINUX_UNITTEST_EXIT=0
+--- Linux stderr ---
+.....................................................sssss..............s....................s...........................................................................................................................................................................s....................
+----------------------------------------------------------------------
+Ran 286 tests in 20.565s
+
+OK (skipped=8)
+
+exit_code=0

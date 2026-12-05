@@ -20,7 +20,7 @@ from project_memory.coordination import (
     evaluate_goal,
     reconcile,
 )
-from project_memory.experience import doctor_report, status_report
+from project_memory.experience import doctor_report, status_markdown, status_report
 from project_memory.knowledge import audit
 
 
@@ -317,6 +317,27 @@ class EvidencePortabilityAndContractsTest(unittest.TestCase):
         self.assertIn('被 Git 忽略', check['detail'])
         self.assertIsNone(check['next_command'])
         self.assertFalse(any('sync-tooling' in action for action in report['next_actions']))
+
+    def test_status_markdown_explicitly_reports_omitted_goals_under_limit(self):
+        for idx in range(1, 5):
+            create_goal(
+                self.repo,
+                f'G-LIM-{idx}',
+                f'Goal {idx}',
+                'bg',
+                'outcome',
+                'owner',
+                ['C1 pass'],
+                status='active',
+                approved_by='owner@example.com',
+            )
+        report = status_report(self.repo, limit=2)
+        markdown = status_markdown(report)
+        self.assertIn('另有 2 个目标未展开', markdown)
+        self.assertIn('调大 --limit 查看全部', markdown)
+
+        full_markdown = status_markdown(status_report(self.repo, limit=5))
+        self.assertNotIn('个目标未展开', full_markdown)
 
 
 if __name__ == '__main__':
