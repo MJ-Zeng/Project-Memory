@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import authority
 from .common import PMError, atomic_replace, json_text, record_lock, safe_json, write_new
-from .coordination import _git
+from .coordination import _git, resolve_verified_defects
 from .verification_review import load_review_record, verification_review
 
 
@@ -127,7 +127,9 @@ def verification_signing_attach(repo: Path, task: str, verification_id: str, req
             raise PMError(f'覆盖复核签名未通过：{result["reason"]}', code='VERIFICATION_SIGNATURE_INVALID')
         if changed:
             atomic_replace(path, json_text(signed_record))
+        resolved_defects = resolve_verified_defects(repo, signed_record)
     return {'schema_version': '1.0', 'kind': 'verification_signing_attach_result',
             'task': task, 'verification_id': verification_id, 'status': 'VERIFIED',
             'goal_id': record['goal_id'], 'target_head_sha': record['target_head_sha'],
-            'changed': changed, 'authority': result, **record['coverage_review']}
+            'changed': changed, 'resolved_defects': resolved_defects, 'authority': result,
+            **record['coverage_review']}

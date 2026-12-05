@@ -3179,11 +3179,13 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
         defects.append(defect)
         defect_paths.append(_defect_path(repo, record['task'], defect_id))
     record['findings'] = [d['defect_id'] for d in defects]
+    if verdict == 'pass' and resolves_defects:
+        record['resolves_defects'] = sorted(dict.fromkeys(resolves_defects))
     path = _verification_path(repo, record['task'], record['verification_id'])
     # R-1 Fix: Include 'standard' in identity to detect same verification_id with different standards
     identity = ('verification_id', 'target_run', 'verifier_run', 'target_head_sha',
                 'verdict', 'evidence_level', 'trust_level', 'status', 'mapping_status',
-                'criterion_evidence', 'findings', 'verified', 'standard',
+                'criterion_evidence', 'findings', 'resolves_defects', 'verified', 'standard',
                 'target_run_sha256', 'verifier_run_sha256', 'goal_criteria_sha256',
                 'goal_criteria_legacy_sha256', 'authority')
     resolved = []
@@ -3257,6 +3259,41 @@ def verify_run(repo: Path, target_run: str, verifier_run: str, standard: str,
     result['defects'] = written_defects
     result['verification'] = record
     return result
+
+
+def resolve_verified_defects(repo: Path, record: dict) -> list[str]:
+    """Upgrade fixed defects named in ``resolves_defects`` once a verification is trusted."""
+    if (record.get('verdict') != 'pass' or record.get('status') != 'VERIFIED'
+            or record.get('verified') is not True or not _record_verified(repo, record)):
+        return []
+    defect_ids = record.get('resolves_defects')
+    if not isinstance(defect_ids, list) or not defect_ids:
+        return []
+    target_head = record.get('target_head_sha')
+    if not isinstance(target_head, str) or not GIT_SHA.fullmatch(target_head):
+        return []
+    upgraded = []
+    for defect_id in defect_ids:
+        if not isinstance(defect_id, str) or not defect_id.strip():
+            continue
+        try:
+            defect, dpath = load_defect(repo, defect_id)
+        except PMError:
+            continue
+        if defect.get('task') != record.get('task') or defect.get('status') != 'fixed':
+            continue
+        fixed_sha = defect.get('fixed_in_sha')
+        if not isinstance(fixed_sha, str) or not GIT_SHA.fullmatch(fixed_sha):
+            continue
+        if _is_ancestor(repo, fixed_sha, target_head) is not True:
+            continue
+        _mutate(dpath, lambda current: {
+            **current, 'status': 'verified',
+            'verified_by': record['verification_id'],
+            'fixed_in_sha': current.get('fixed_in_sha') or target_head,
+        })
+        upgraded.append(defect_id)
+    return upgraded
 
 
 def defect_list(repo: Path, task=None, status=None) -> dict:

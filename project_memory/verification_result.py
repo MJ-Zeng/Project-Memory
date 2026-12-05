@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import authority
 from .common import PMError, atomic_replace, git_sha_optional, json_text, link_kind, record_lock, safe_json, validate_identifier, write_new
-from .coordination import GIT_SHA
+from .coordination import GIT_SHA, resolve_verified_defects
 from .execution import repo_identity, verify_receipt
 from .receipt_bundle import _physical_path, _portable_source_path
 from .verification_review import load_review_record
@@ -166,5 +166,6 @@ def verification_import_result(repo: Path, bundle: Path) -> dict:
                 raise _conflict(f'导入期间出现不同的执行来源：{relative}')
         if changed:
             atomic_replace(path, json_text(signed))
+        resolved_defects = resolve_verified_defects(repo, signed)
     return _result(signed, 'verification_import_result_file', changed=changed, path=record_path,
-                   created_sources=created_sources, authority=trust)
+                   created_sources=created_sources, resolved_defects=resolved_defects, authority=trust)

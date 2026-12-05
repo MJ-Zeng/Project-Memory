@@ -11,17 +11,24 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from project_memory import __version__, cli, execution, gh
+from project_memory import __version__, authority, cli, execution, gh
 from project_memory.bootstrap import init, sync_tooling
 from project_memory.common import PMError, atomic_replace
 from project_memory.coordination import (
     add_goal_evidence,
     create_goal,
+    defect_show,
     evaluate_goal,
+    finish_run,
     reconcile,
+    resolve_verified_defects,
+    start_run,
+    update_defect,
+    verify_run,
 )
 from project_memory.experience import doctor_report, status_markdown, status_report
 from project_memory.knowledge import audit
+from project_memory.verification_review import verification_review
 
 
 class EvidencePortabilityAndContractsTest(unittest.TestCase):
@@ -338,6 +345,79 @@ class EvidencePortabilityAndContractsTest(unittest.TestCase):
 
         full_markdown = status_markdown(status_report(self.repo, limit=5))
         self.assertNotIn('个目标未展开', full_markdown)
+
+    def test_fixed_high_defect_reverification_unblocks_review_and_upgrades_only_when_trusted(self):
+        self.make_active_goal('G-DEF')
+        self.git('add', '.project-memory/config.json', '.project-memory/goals/G-DEF.json', 'docs')
+        self.git('commit', '-qm', 'seed goal')
+        head1 = self.git('rev-parse', 'HEAD').stdout.strip()
+
+        start_run(self.repo, 'G-DEF', 'T-1', 'dev-1', 'dev-agent', 'p', 'm1', base_sha=self.base)
+        cmd = f'"{sys.executable}" -c "print(1)"'
+        rec1 = execution.run_command(self.repo, cmd, head1, executed_by='dev-agent', mode='local')
+        finish_run(self.repo, 'T-1', 'dev-1', ['v1'], [], head_sha=head1)
+        start_run(self.repo, 'G-DEF', 'T-1', 'ver-1', 'ver-agent', 'p', 'm2', base_sha=head1, role='verifier')
+        failed = verify_run(
+            self.repo, 'dev-1', 'ver-1', 'check', 'fail', 'locally_observed',
+            test_receipt=rec1['path'],
+            findings=[{'severity': 'high', 'summary': 'boom', 'file': 'README.md', 'line': 1, 'repro': 'run'}],
+        )
+        defect_id = failed['defects'][0]['defect_id']
+
+        # Commit fix and run fresh verification on head2
+        (self.repo / 'README.md').write_text('# Fixed\n', encoding='utf-8')
+        self.git('add', 'README.md')
+        self.git('commit', '-qm', 'fix defect')
+        head2 = self.git('rev-parse', 'HEAD').stdout.strip()
+
+        start_run(self.repo, 'G-DEF', 'T-1', 'dev-2', 'dev-agent', 'p', 'm1', base_sha=head1)
+        rec2 = execution.run_command(self.repo, cmd, head2, executed_by='dev-agent', mode='local')
+        finish_run(self.repo, 'T-1', 'dev-2', ['fixed'], [], head_sha=head2)
+        start_run(self.repo, 'G-DEF', 'T-1', 'ver-2', 'ver-agent', 'p', 'm3', base_sha=head2, role='verifier')
+
+        # Still open -> cannot pass without fixing first
+        with self.assertRaises(PMError):
+            verify_run(
+                self.repo, 'dev-2', 'ver-2', 'recheck', 'pass', 'locally_observed',
+                test_receipt=rec2['path'], resolves_defects=[defect_id],
+                coverage_claims=[['C1', 'covered']],
+            )
+
+        update_defect(self.repo, defect_id, 'fixed', fixed_in_sha=head2)
+        draft = verify_run(
+            self.repo, 'dev-2', 'ver-2', 'recheck', 'pass', 'locally_observed',
+            test_receipt=rec2['path'], resolves_defects=[defect_id],
+            coverage_claims=[['C1', 'fixed commit verified']],
+        )
+        vid = draft['verification']['verification_id']
+        self.assertEqual(draft['verification']['resolves_defects'], [defect_id])
+        # R-2: unsigned draft must keep defect in fixed state
+        self.assertEqual(defect_show(self.repo, defect_id)['defect']['status'], 'fixed')
+        self.assertEqual(resolve_verified_defects(self.repo, draft['verification']), [])
+
+        # verification_review must NOT deadlock on the fixed defect explicitly resolved by this draft
+        review = verification_review(self.repo, 'T-1', vid)
+        self.assertEqual(review['resolves_defects'], [defect_id])
+        self.assertNotIn('OPEN_HIGH_DEFECTS', {b['code'] for b in review['blockers']})
+
+        # If defect is reopened (status='open'), verification_review MUST fail closed with OPEN_HIGH_DEFECTS
+        dpath = self.repo / '.project-memory/defects/T-1' / f'{defect_id}.json'
+        saved_defect = dpath.read_text(encoding='utf-8')
+        reopened = json.loads(saved_defect)
+        reopened['status'] = 'open'
+        dpath.write_text(json.dumps(reopened, ensure_ascii=False, indent=2), encoding='utf-8')
+        review_open = verification_review(self.repo, 'T-1', vid)
+        self.assertIn('OPEN_HIGH_DEFECTS', {b['code'] for b in review_open['blockers']})
+        dpath.write_text(saved_defect, encoding='utf-8')
+
+        # Once verified and trusted, resolve_verified_defects upgrades fixed -> verified with verified_by
+        trusted_record = {**draft['verification'], 'status': 'VERIFIED', 'verified': True}
+        with mock.patch('project_memory.coordination._record_verified', return_value=True):
+            upgraded = resolve_verified_defects(self.repo, trusted_record)
+        self.assertEqual(upgraded, [defect_id])
+        after = defect_show(self.repo, defect_id)['defect']
+        self.assertEqual(after['status'], 'verified')
+        self.assertEqual(after['verified_by'], vid)
 
 
 if __name__ == '__main__':

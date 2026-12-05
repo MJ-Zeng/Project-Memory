@@ -6,8 +6,8 @@ from pathlib import Path
 
 from .authority import verification_authority, verification_subject_digest
 from .common import PMError, ensure_inside_repo, git_sha_optional, relpath, validate_identifier
-from .coordination import (GIT_SHA, _goal_path, _independence, _load, _norm_text, _open_high_defects,
-                           _run_path, _verification_current, _verification_path)
+from .coordination import (GIT_SHA, _goal_path, _independence, _is_ancestor, _load, _norm_text,
+                           _open_high_defects, _run_path, _verification_current, _verification_path)
 from .execution import find_receipt, receipt_binding, verify_execution_provenance, verify_receipt
 from .workflows import task_id_of
 
@@ -30,6 +30,20 @@ def _checked_receipt(repo: Path, ref: str, target_head: str, cache: dict) -> dic
     if path not in cache:
         cache[path] = verify_receipt(repo, path, expected={'commit_sha': target_head})
     return cache[path]
+
+
+def _defect_covered_by_verification(repo: Path, defect: dict, record: dict, target_head: str) -> bool:
+    if record.get('verdict') != 'pass' or not GIT_SHA.fullmatch(target_head):
+        return False
+    resolved_ids = record.get('resolves_defects')
+    if not isinstance(resolved_ids, list) or defect.get('defect_id') not in resolved_ids:
+        return False
+    if defect.get('task') != record.get('task') or defect.get('status') != 'fixed':
+        return False
+    fixed_sha = defect.get('fixed_in_sha')
+    if not isinstance(fixed_sha, str) or not GIT_SHA.fullmatch(fixed_sha):
+        return False
+    return _is_ancestor(repo, fixed_sha, target_head) is True
 
 
 def load_review_record(repo: Path, task: str, verification_id: str) -> tuple[str, Path, dict]:
@@ -156,7 +170,8 @@ def verification_review(repo: Path, task: str, verification_id: str, *,
                      'execution_provenance': provenance})
     if not required:
         block('REQUIRED_CRITERIA_UNAVAILABLE', '未找到可复核的必达成功标准')
-    if goal and (defects := _open_high_defects(repo, goal_id)):
+    if goal and (defects := [item for item in _open_high_defects(repo, goal_id)
+                             if not _defect_covered_by_verification(repo, item, record, target_head)]):
         block('OPEN_HIGH_DEFECTS', '目标仍有待关闭的高等级缺陷',
               defect_ids=[item.get('defect_id') for item in defects])
 
@@ -173,6 +188,7 @@ def verification_review(repo: Path, task: str, verification_id: str, *,
         'verification_id': verification_id, 'task': task_id, 'goal_id': goal_id,
         'record_path': relpath(repo, path), 'subject_sha256': verification_subject_digest(record),
         'record_status': _text(record.get('status')), 'record_verdict': _text(record.get('verdict')),
+        'resolves_defects': [item for item in (record.get('resolves_defects') or []) if isinstance(item, str)],
         'target_run': _text(record.get('target_run')), 'verifier_run': _text(record.get('verifier_run')),
         'target_head_sha': target_head, 'current_head_sha': current_head, 'current': current,
         'signature': signature, 'signed_verified': signed_verified,

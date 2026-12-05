@@ -1,0 +1,104 @@
+{
+  "schema_version": "1.0",
+  "kind": "external_release_steps_rehearsal",
+  "scope_notice": "SIMULATED_REHEARSAL_NOT_PRODUCTION_AND_NOT_REAL_TEAM",
+  "generated_at": "2026-12-05T06:48:48+00:00",
+  "source_commit": "11be8108403eedaac06f9bc76491c1c6b4625118",
+  "source_tree": "6096135f34311de2a24b10242fc10cbad5223dd4",
+  "steps": {
+    "step1_ci_and_release_rehearsal": {
+      "status": "SIMULATED_PASS",
+      "knowledge_audit_exit": 0,
+      "knowledge_audit_counts": {
+        "high": 0,
+        "low": 19,
+        "medium": 20
+      },
+      "tag_version_positive": {
+        "ref": "refs/tags/v1.3.0",
+        "exit_code": 0,
+        "stdout": "OK:1.3.0:refs/tags/v1.3.0"
+      },
+      "tag_version_negative": {
+        "ref": "refs/tags/v9.9.9",
+        "exit_code": 1
+      },
+      "artifacts_sha256": {
+        "BUILD-INFO.json": "76694c6e265e68cc657b060e5c60eedb2a239728d4e6f1018a40116a0a3b3ff4",
+        "project-memory-11be810-source.tar.gz": "8e32ae53122aba1491bb7ad2a6808eb5736f4b837b2f401151c5335dc8951d8f",
+        "project_memory_skill-1.3.0-py3-none-any.whl": "a934528d542a0fff843f6a54f1a306fe58911059ed7f57b11e9ab2c2375617f6",
+        "project_memory_skill-1.3.0.tar.gz": "2fd5799b8314e981c11b9093bd5a7f9d6d3b08551390f4c00490ad8de53b8c16"
+      },
+      "checksum_self_check": "PASS",
+      "github_oidc_slsa_attestation": "NOT_SIMULATABLE_LOCALLY_REQUIRES_GITHUB_HOSTED_RUNNER"
+    },
+    "step2_approval_gate_and_merge_rehearsal": {
+      "status": "SIMULATED_PASS",
+      "approval_id": "APR-06fc4c88107b",
+      "approved_commit": "11be8108403eedaac06f9bc76491c1c6b4625118",
+      "approved_tree": "6096135f34311de2a24b10242fc10cbad5223dd4",
+      "merged_tree": "6096135f34311de2a24b10242fc10cbad5223dd4",
+      "merge_tree_identical": true,
+      "gate_positive_exit": 0,
+      "gate_missing_anchor_exit": 2,
+      "gate_wrong_commit_exit": 2,
+      "gate_tampered_record_exit": 2
+    },
+    "step3_three_role_trust_anchor_rehearsal": {
+      "status": "SIMULATED_PASS",
+      "anchors_distinct_fingerprints": true,
+      "executor_preflight": {
+        "exit_code": 0,
+        "status": "ready"
+      },
+      "execution_signer_roundtrip": {
+        "positive_exit": 0,
+        "positive_status": "ready",
+        "wrong_key_exit": 2
+      },
+      "reviewer_roundtrip": {
+        "positive_exit": 0,
+        "positive_status": "ready",
+        "wrong_key_exit": 2,
+        "missing_anchor_exit": 2,
+        "revoked_anchor_exit": 2
+      },
+      "approver_verified_in_step2": true
+    },
+    "step4_full_pilot_defect_and_checkpoint_rehearsal": {
+      "status": "SIMULATED_PASS",
+      "sandbox_goal_id": "G-SIM-TEAM-E2E",
+      "high_defect_id": "DEF-fbba56e57a56",
+      "high_defect_blocked_goal_status": "blocked_by_defect",
+      "defect_auto_verified_on_import_result": true,
+      "signed_verification_id": "VER-664d64f9acf4",
+      "confirmed_criteria": [
+        "C1",
+        "C2",
+        "C3"
+      ],
+      "finish_exit_code": 0,
+      "finish_recommendation": "ready_for_local_review",
+      "finish_evidence_unchanged": true,
+      "before_checkpoint": {
+        "recorded_status": "achieved",
+        "effective_status": "achieved_unverified",
+        "status_trusted": false
+      },
+      "checkpoint_wrong_key_exit": 1,
+      "checkpoint_attach_exit": 0,
+      "audit_verify": {
+        "valid": true,
+        "authoritative": true,
+        "entries": 4
+      },
+      "after_checkpoint": {
+        "recorded_status": "achieved",
+        "effective_status": "achieved",
+        "status_trusted": true,
+        "status_authority": "anchor_signed_checkpoint"
+      }
+    }
+  },
+  "exit_code": 0
+}

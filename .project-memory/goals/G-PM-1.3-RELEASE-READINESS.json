@@ -46,7 +46,7 @@
   "outcome": "在可复核的 CI、生产信任锚和真实团队试点基础上，将 1.3.0 候选版推进到可持续使用的正式版本。",
   "owner": "PM-01",
   "prs": [],
-  "revision": 12,
+  "revision": 14,
   "schema_version": "1.2",
   "status": "active",
   "success_criteria": [
@@ -76,7 +76,14 @@
       "statement": "Windows 和 Ubuntu 的完整测试与打包检查在干净 CI 环境通过，并保留可复核日志。"
     },
     {
-      "evidence": [],
+      "evidence": [
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "隔离沙箱三角色 ADR-0008 临时测试锚演练通过（执行者/执行签名/复核/审批正负对照与吊销拦截全过，exit 0）；仅作阶段演练证据，仍需外部配置生产信任锚。",
+          "ref": ".project-memory/evidence/G-PM-1.3-EXTERNAL-STEPS-SIMULATION.json"
+        }
+      ],
       "id": "C2",
       "required": true,
       "statement": "执行者、复核者和审批者的生产信任锚完成配置，双角色预检和签名回传通过。"
@@ -118,6 +125,12 @@
           "kind": "test",
           "note": "基于 1.3.0 wheel 的自包含 WSL2 多角色隔离模拟试点：三轮正向 ready_for_local_review、三类负向阻断、幂等重试与 112 个 .project-memory 文件只读性全部通过（exit 0），作为跨检出可复核的阶段证据；仍需真实团队试点。",
           "ref": ".project-memory/evidence/G-PM-1.3-C4-simulated-pilot.json"
+        },
+        {
+          "exit_code": 0,
+          "kind": "test",
+          "note": "隔离沙箱四步发布全链路演练通过（含高危缺陷修复复验自动升级 verified、finish 门禁、审计 checkpoint 签署后沙箱 achieved，exit 0）；仅作模拟演练证据，仍需真实团队试点。",
+          "ref": ".project-memory/evidence/G-PM-1.3-EXTERNAL-STEPS-SIMULATION.json"
         }
       ],
       "id": "C4",
@@ -132,5 +145,5 @@
     }
   ],
   "title": "Project Memory 1.3.0 发布与真实试点",
-  "updated_at": "2026-12-05T06:04:07+00:00"
+  "updated_at": "2026-12-05T07:00:10+00:00"
 }
