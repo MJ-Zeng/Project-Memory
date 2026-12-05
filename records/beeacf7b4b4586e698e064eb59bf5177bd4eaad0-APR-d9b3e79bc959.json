@@ -1,0 +1,25 @@
+{
+  "approval_id": "APR-d9b3e79bc959",
+  "approver": "2427474674@qq.com",
+  "at": "2026-12-05T16:17:37+00:00",
+  "authority": {
+    "algorithm": "rsa-sha256",
+    "anchor_id": "ANCHOR-PROD-20261108",
+    "issuer": "2427474674@qq.com",
+    "signature_b64": "pp18VBIC0M8pBWG/bA7U/d+GLwnfaofo8n4BPEFgR7kVrRrw+8RWDneq8qJfxchvz3GR8wr1kPbHKsT2YYLPvF79fgyAFt3z31iu+2YkGlxDI5bB+0v6aUDou2l9dDiOZVuDZyN6z9hTL455rLb4FskWVnz9VneGeQr604AMsmH+WqoEUfBTIsmdQjJ8ldLPLwDOU/4w1qmKmP9YLN/JG2+jks5dT6f5BzIgO8mtkpD19cq6cyIBWxcRms9lTSn3qxwED8GaFE/oOMoWZC86v7n9HyfSNIK1EZNst/9obUbF7LrjgB2kYJjxm9licaZUWMbuDrquLjJEW8TK577abA==",
+    "signed_payload_sha256": "7a78917856a094432555e8b76274a3d6674562e5d71c14b96ba76136ea4a223d",
+    "status": "signed"
+  },
+  "commit_sha": "beeacf7b4b4586e698e064eb59bf5177bd4eaad0",
+  "decision": "approve",
+  "kind": "approval_event",
+  "repository": {
+    "id": "6d372b4c9fc56b2a479d8671044a834e285caedb14aaf49d030beaa33dc9e8f6",
+    "remote": "github.com/MJ-Zeng/Project-Memory"
+  },
+  "schema_version": "1.0",
+  "scope": {
+    "kind": "commit"
+  },
+  "statement": "所有者于 2026-12-05 会话要求先补 LICENSE 并优化团队接入体验以准备 v1.3.1，且此前已明确授权按路径 A 与代理签名推进。Agent 据此在 PR #76 的 tests（双平台 Default/OpenSSL）、packaging（双平台 wheel/sdist + LICENSE + 干净 venv）与 knowledge 审计全绿通过后，使用仓库外审批锚 ANCHOR-PROD-20261108 代签本提交审批记录，不冒充 GitHub 原生人工审查。批准范围限于 release/v1.3.1 -> dev/v1.0 提交 beeacf7b4b4586e698e064eb59bf5177bd4eaad0 （树 ce43d097f41b861b9e0986ac9c6f52db336537a9）：新增 MIT LICENSE 与打包校验、优化 init 团队模板与 doctor 接入诊断/MCP 引导，并在被发布提交预落 CHANGELOG [1.3.1] 与版本号 1.3.1。"
+}
