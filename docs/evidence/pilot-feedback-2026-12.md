@@ -1,0 +1,37 @@
+---
+id: "EVID-PILOT-FEEDBACK-2026-12"
+kind: "evidence"
+title: "1.3.0 试点与产品演进缺陷及改进记录"
+status: "evidence"
+owner: "PM-01"
+updated_at: "2026-12-05"
+---
+
+# 1.3.0 试点与产品演进缺陷及改进记录
+
+## 记录
+
+本记录汇总 `1.3.0` 候选版（基线 `dev/v1.0` @ `6df07e4`）在跨工作树核查、Windows PowerShell 实测与隔离模拟试点中发现的问题、本轮已落地的工程修复，以及仍需真实团队试点与人工裁决的未决项。本记录属于模拟试点与工程自审阶段的反馈沉淀，**不替代 C5 所需的真实团队试点反馈与人工结论**。
+
+| 编号 | 严重度 | 发现场景与根因 | 处理状态与修复证据 |
+| --- | --- | --- | --- |
+| F-130-01 | high | `goal evidence --kind test` 允许登记 `.pytest_cache/`、`.project-memory/cache/` 等临时缓存路径，导致 `G-PM-1.3-RELEASE-READINESS` 的 C3/C4 证据在其他工作树或干净检出中全部失效（`ok=false, state=invalid`），且 `reconcile` 未单列报告失效证据。 | **已修复（本轮）**：`project_memory/coordination.py` 新增 `_ephemeral_evidence_problem`（拒绝临时缓存路径，错误码 `EPHEMERAL_EVIDENCE_PATH` 并记入审计账本）；`reconcile` 新增 `goal_invalid_evidence`（medium）显式暴露历史失效证据而不删改历史；为 C3/C4 追加 `.project-memory/evidence/` 下的持久化阶段证据；见 `tests/test_evidence_portability_and_contracts.py`。 |
+| F-130-02 | high | Windows 原生 PowerShell 跑全量 `pytest` 时，`test_skill_helper_*` 3 项用例因找不到 `sh` 失败；进一步用 Git 自带 `sh.exe` 实测发现 `skill/project-memory/scripts/pm.sh` 依赖外部 `dirname`/`basename` 且 `.gitattributes` 未固定 LF 行尾，导致 Windows PowerShell 调起 `pm.sh` 及跨平台 CRLF 检出在 Linux `/bin/sh`（dash）下直接语法报错。 | **已修复（本轮）**：`skill/project-memory/scripts/pm.sh`（及逐字节镜像 `.agents/skills/project-memory/scripts/pm.sh`）改用纯 POSIX 内建 `pm_dirname`/`pm_basename`，`.gitattributes` 固定两份 `pm.sh` 为 `text eol=lf`；`tests/test_product_experience.py` 跨平台定位 POSIX `sh`；WSL `/bin/sh -n` 语法直通（exit 0）与 Windows PowerShell 实测均通过。 |
+| F-130-03 | medium | `test-run` 在缺少模式参数或同时传入 `--trusted` 与 `--allow-local-untrusted` 时忽略 `--json-errors`，向 stderr 输出纯文本而非结构化恢复 JSON，破坏 Agent 自动化恢复契约。 | **已修复（本轮）**：`project_memory/cli.py` 在 `--json-errors` 开启时输出 `TEST_RUN_MODE_REQUIRED` / `TEST_RUN_MODE_CONFLICT`（保持 exit 3），未开启时保留原人类可读文本。 |
+| F-130-04 | medium | `knowledge.py:_iso_date()` 在 Python 3.11+ 下接受紧凑日期 `20261108` 与周日期 `2026-W45-1`，而 `experience.py:_date_or_none()` 要求严格 `YYYY-MM-DD`，导致 `audit` 与 `status`/`doctor` 对同一份入口文档给出矛盾判断。 | **已修复（本轮）**：`project_memory/knowledge.py:_iso_date()` 统一为严格 `^\d{4}-\d{2}-\d{2}$` 校验，并补跨命令一致性回归测试。 |
+| F-130-05 | medium | `execution.py` 持久化执行收据使用固定后缀 `.json.tmp` 直接 `write_text` + `replace`，缺少 `fsync` 与 Windows 共享冲突重试；`experience.py` 的 `test-run` 提示仅提 WSL2 未覆盖 Linux Bubblewrap；`gh.py` `User-Agent` 仍硬编码 `project-memory-mvp/0.1`。 | **已修复（本轮）**：收据写入统一复用 `common.atomic_replace`；提示更新为 `WSL2/Linux Bubblewrap`；`gh.py` 改用 `project-memory/{__version__}`。 |
+| F-130-06 | medium | `docs/ARCHITECTURE.zh-CN.md` 与 `docs/OPERATIONS.zh-CN.md` 多处滞后于 `1.3.0` 实际实现（例如架构文档仍称用 OpenSSL 验证 detached signature、仅支持 WSL2、无本地记录锁、目录树缺少 20 个模块）。 | **已修复（本轮）**：同步更新架构、操作手册、Skill 工作流参考与 `CHANGELOG.md`，并保持 `last_verified_at` 人工核查口径不变、`audit --scope current` 无新增发现。 |
+| F-130-07 | external | 真实团队试点尚未执行（需真实参与者、生产信任锚与 hosted CI），本轮尚未采集真实团队反馈或形成人工裁决结论。 | **未关闭（外部阻塞）**：待外部完成 C1/C2/C4 真实试点后，按真实反馈登记缺陷与人工结论并完成 C5 闭环。 |
+
+## 来源与采集方式
+
+- 基线全量测试实测：`dev/v1.0` @ `6df07e4`，Windows PowerShell 下 `PROJECT_MEMORY_REQUIRE_OPENSSL=1 pytest -q` 复现 3 failed / 589 passed / 5 skipped（exit 1）。
+- 跨工作树对账与评估实测：`bin/project-memory.cmd goal evaluate --repo . --id G-PM-1.3-RELEASE-READINESS` 复现 C3/C4 证据缺失。
+- 修复后验证证据：
+  - 打包、离线安装与解压 sdist 回归：`.project-memory/evidence/G-PM-1.3-C3-packaging-install.log`
+  - 自包含隔离模拟试点：`.project-memory/evidence/G-PM-1.3-C4-simulated-pilot.json`
+  - 修复后全量 Windows + OpenSSL 回归日志：`.project-memory/evidence/G-PM-1.3-C1-windows-full-pytest.log`
+
+## 变更记录
+
+- 2026-12-05：记录 `1.3.0` 产品演进与模拟试点阶段发现的 6 项工程/文档缺陷修复与 1 项外部真实试点未决项。

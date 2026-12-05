@@ -6,6 +6,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from . import __version__
 from .common import PMError
 
 class GitHubReader:
@@ -22,7 +23,7 @@ class GitHubReader:
         headers = {
             'Accept': 'application/vnd.github+json',
             'X-GitHub-Api-Version': '2026-03-10',
-            'User-Agent': 'project-memory-mvp/0.1',
+            'User-Agent': f'project-memory/{__version__}',
         }
         if self.token:
             headers['Authorization'] = f'Bearer {self.token}'

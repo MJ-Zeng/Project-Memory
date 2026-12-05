@@ -700,11 +700,17 @@ def _in_current_scope(rel: str, authority: str, status: str, cfg: dict) -> bool:
     return status in CURRENT_STATUSES
 
 
+_ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
 def _iso_date(value) -> dt.date | None:
     if not isinstance(value, str):
         return None
+    text = value.strip()
+    if not _ISO_DATE_RE.fullmatch(text):
+        return None
     try:
-        return dt.date.fromisoformat(value.strip())
+        return dt.date.fromisoformat(text)
     except ValueError:
         return None
 

@@ -4,7 +4,7 @@ kind: "canonical"
 title: "Project Memory 技术设计"
 status: "current"
 owner: "MJ-Zeng"
-updated_at: "2026-11-08"
+updated_at: "2026-12-05"
 last_verified_at: "2026-11-08"
 ---
 
@@ -46,20 +46,41 @@ Context Package、Handoff、Audit、Graph、Search results 和 Reconciliation �
 
 ```text
 project-memory-mvp/
+├── bin/                         # 受信原生入口包装器（POSIX / Windows）
+├── _project_memory_launcher.py  # 隔离式启动器（-I -P）
 ├── project_memory/
-│   ├── cli.py              # 命令入口
-│   ├── common.py           # 受限 frontmatter 与原子写入
-│   ├── gh.py               # GitHub 只读 REST 适配
-│   ├── knowledge.py        # ADR 草案与一致性审计
-│   ├── graph.py            # 证据图与检索
-│   ├── workflows.py        # context、handoff、完成门禁
-│   ├── coordination.py     # Goal、Run、验证、缺陷、对账
-│   └── bootstrap.py        # 非破坏性初始化与工具同步
+│   ├── cli.py                   # 命令入口与 JSON 错误输出
+│   ├── common.py                # 受限 frontmatter、记录锁、路径边界与原子写入
+│   ├── gh.py                    # GitHub 只读 REST 适配
+│   ├── knowledge.py             # ADR 草案、文档脚手架与一致性审计
+│   ├── graph.py                 # 证据图与检索
+│   ├── workflows.py             # context、handoff 与通用收尾门禁
+│   ├── completion.py            # verification 收尾门禁（local / PR）
+│   ├── coordination.py          # Goal、Run、验证、审批、缺陷与对账
+│   ├── authority.py             # 信任锚加载与进程内验签（ADR-0002/0008）
+│   ├── evidence.py              # 签名证据清单
+│   ├── execution.py             # 不可变提交快照与执行收据
+│   ├── trusted_exec.py          # Windows WSL2 命名空间隔离后端
+│   ├── linux_exec.py            # Linux 本机 Bubblewrap 隔离后端
+│   ├── _linux_worker.py         # Linux 沙箱子进程入口
+│   ├── execution_attestation.py # 执行来源签名请求与附加
+│   ├── receipt_bundle.py        # 跨检出收据打包与导入
+│   ├── verification_review.py   # 维护者复核摘要
+│   ├── verification_signing.py  # 覆盖复核签名请求与附加
+│   ├── verification_bundle.py   # 待复核包导出与导入
+│   ├── verification_result.py   # 复核结果回传导出与导入
+│   ├── verification_preflight.py# 执行/复核/审批预检与探测
+│   ├── timing.py                # 改动到验证耗时统计
+│   ├── experience.py            # 只读 status 与 doctor
+│   ├── agent_contract.py        # compact 输出预算与截断契约
+│   ├── mcp_server.py            # 只读 stdio MCP 适配器（3 工具）
+│   └── bootstrap.py             # 非破坏性初始化与工具同步
 ├── skill/project-memory/
 │   ├── SKILL.md
-│   ├── references/         # 治理、契约、工作流
-│   ├── scripts/pm.sh
+│   ├── references/              # 治理、契约、工作流
+│   ├── scripts/pm.sh            # 纯 POSIX 内建包装脚本
 │   └── assets/*.schema.json
+├── .agents/skills/project-memory/ # 与 skill/project-memory/ 逐字节镜像
 ├── tests/
 ├── examples/
 ├── docs/
@@ -102,17 +123,18 @@ Issue 认领只能算约定。Agent 通过独立分支和工作树隔离写入�
 
 ### C. `finish`：生成收尾门禁
 
-输入 Issue、PR（实时读取或本地快照）、测试证据、文档影响和人工审查声明。输出五个 gate：
+通用模式输入 Issue、PR（实时读取或本地快照）、测试证据、CI 证据、文档影响和人工审查声明，输出六个 gate：
 
 - `pr_merge_evidence`
 - `test_evidence_present`
+- `ci_evidence`
 - `docs_impact`
 - `review_attestation`
 - `knowledge_audit`
 
 每个 gate 的状态是 `pass`、`fail` 或 `unknown`。只要有一项不是 `pass`，建议就是 `do_not_close`。即使全部通过，CLI 也不会关闭 Issue 或合并 PR，最终由授权人员和 GitHub Rulesets 决定。
 
-用户提供的 test URL、`reviewed_by` 或本地 PR fixture 产生的 `pass`，只是报告里的声明或证据指针，没有经过独立验证。要把门禁真正自动化，需要接入 GitHub Check Runs、Reviews API 和分支合并状态，并把 URL 与 commit SHA 绑定校验。
+通用模式中用户提供的 test URL、`reviewed_by` 或本地 PR fixture 产生的 `pass`，只是报告里的声明或证据指针，没有经过独立验证。`1.3` 新增 `finish --verification`：本地试点使用 `--scope local` 核验签名验证记录、执行收据、Goal 证据与文档影响；PR 收尾模式会进一步只读核对同一仓库、同一提交的实时合并记录、CI check runs 和签名提交审批，但同样不写回 GitHub。
 
 ### D. `decision`：创建 ADR 草案
 
@@ -134,7 +156,7 @@ Issue 认领只能算约定。Agent 通过独立分支和工作树隔离写入�
 
 `full` 模式创建缺失的 INDEX、CURRENT_STATE、架构占位、ADR README、GitHub Issue/PR 模板、CODEOWNERS 示例、CI 工作流、项目配置，以及 Skill 和 CLI 副本。CURRENT_STATE 是六段式人工入口模板，包含现状、主线、可信度、未决、去向和接手自检，配置里的 `entry_doc` 会指向它。模板不写 `last_verified_at`，填写的人核对之后自己补。
 
-`overlay` 模式只写配置、ADR README、模板和 CLI 副本，用于已有 `doc/` 布局的工作区，不会新建一棵竞争的 `docs/`。它不生成入口文档，所以报告的手工动作里会明确提示补建并设置 `entry_doc`。
+`overlay` 模式只写配置、ADR README、模板和 CLI 副本，用于已有 `doc/` 布局的工作区，不会新建一棵竞争的 `docs/`。默认不生成入口文档，但支持通过 `--entry-doc` 绑定规范根内的已有入口或生成 `draft` 草稿；未指定时报告的手工动作会明确提示补建并设置 `entry_doc`。
 
 所有写入都是 no-clobber。`init` 不写 GitHub Ruleset，不 commit，不 push，不覆盖已有文件。真正生效仍需要 CODEOWNERS、必需审查和 Actions 权限设置。
 
@@ -160,7 +182,7 @@ Goal 记录 `id`、标题、背景、预期结果、负责人、约束、关联 
 
 创建默认 `proposed`。`approved` 和 `achieved` 必须由授权人提供 `approved_by`；`blocked` 和 `cancelled` 必须写原因。`achieved` 前自动评估，必达标准未满足时拒绝。已批准标准只能由授权人通过可审查变更修改。
 
-证据类型是 `verification`、`commit`、`test`、`manual`。`test` 要求本地日志存在且退出码为 0，但只算 `executed_not_matched`；`manual` 要求 `approved_by`，但只是未核验的批准声明；`commit` 要求完整 SHA 在当前历史中，只算 artifact；`verification` 要求 pass、未 stale、绑定被验证执行的当前 head，并且必须带受保护信任锚的分离签名，否则一律作为 `untrusted` 拒绝。
+证据类型是 `verification`、`approval`、`commit`、`test`、`manual`。`test` 要求仓库内持久化本地日志存在且退出码为 0（拒绝 `.pytest_cache/`、`.project-memory/cache/` 等临时缓存目录），但只算 `executed_not_matched`；`manual` 要求 `approved_by`，但只是未核验的批准声明；`commit` 要求完整 SHA 在当前历史中，只算 artifact；`verification` 要求 pass、未 stale、绑定被验证执行的当前 head，并且必须带受保护信任锚的分离签名，否则一律作为 `untrusted` 拒绝；`approval` 要求 `scope=criterion` 且经审批锚验签通过。
 
 `goal evaluate` 只检查证据存在性和绑定关系，不判断证据在语义上是否支持标准，也不因为 Issue 关闭而判定达成。
 
@@ -174,7 +196,7 @@ Agent Run 记录 Goal、任务、Agent、模型 provider/id、工具、会话 ID
 
 `run resume` 汇总最新检查点、handoff、验证和缺陷，并检查 base 是否为当前 HEAD 的祖先、head 是否变化、是否缺 handoff、是否有多个活跃 executor。默认只选 executor；没有 handoff 的活跃执行可以用最近检查点恢复。状态是 `resume_ready`、`verified`、`no_run`、`needs_handoff`、`needs_human` 或 `stale_base`。执行标为 verified 但提交漂移时返回 `needs_human`。恢复包不证明前任 Agent 的声明为真。
 
-并发控制是乐观的：Run、Goal 和 Defect 用 revision 检查，Handoff 和验证记录用原子 no-clobber。没有分布式锁；GitHub 任务认领只是约定。
+本地并发控制采用同用户跨进程记录文件锁（`record_lock`，含 POSIX `fork` 子进程状态清理与写入前仓库边界校验），配合 Goal/Run/Defect 的 revision 检查以及 Handoff/验证记录的原子 no-clobber 与收据原子替换。跨机器仍没有分布式锁；GitHub 任务认领只是约定。
 
 ### K. `verify` 与 `defect`：执行之后的独立检查
 
@@ -189,9 +211,9 @@ Agent Run 记录 Goal、任务、Agent、模型 provider/id、工具、会话 ID
 3. **来源与权威**：本地 CLI 写出的 JSON 没有分离签名，只能算调用方声明。
 4. **标准的达成依据**：只有受保护信任锚签名的记录才能进入 `goal evidence`。
 
-因此本地记录最多是 `MANUAL_REVIEW_REQUIRED`，`verified` 恒为 `false`；`goal evidence` 会拒绝自报 `status: VERIFIED` 的记录。信任锚通过仓库外的 `PROJECT_MEMORY_TRUST_ANCHOR` 配置，用 OpenSSL 验证 detached signature；未配置时一律 fail-closed。
+因此本地记录最多是 `MANUAL_REVIEW_REQUIRED`，`verified` 恒为 `false`；`goal evidence` 会拒绝自报 `status: VERIFIED` 的记录。信任锚通过仓库外的 `PROJECT_MEMORY_TRUST_ANCHOR`（及可选的执行来源锚 `PROJECT_MEMORY_EXECUTION_ANCHOR`）配置，由进程内纯 Python 验签器校验 detached signature（见 ADR-0002）；未配置时一律 fail-closed。
 
-`test-run` 必须显式选择模式，默认不执行（无 `--trusted`/`--allow-local-untrusted` 即 exit 3）。`local`（`--allow-local-untrusted`）是普通子进程，收据标 `local_untrusted`，只用于本地开发。`trusted`（`--trusted`）只在 WSL2 可用时进入 user/mount/PID/network namespace：把快照复制到 tmpfs，屏蔽 Windows 盘符、宿主 home、`/root`、`/var`、`/tmp`、`/run` 和 `/etc/ssh`，挂载新的 `/proc`，用 `env -i` allowlist 执行，并在沙箱内写 attestation。预检失败返回 `BLOCKED`，不回退普通子进程；attestation 在仓库内且无外部签名，所以只代表隔离事实，不代表来源可信。
+`test-run` 必须显式选择模式，默认不执行（无 `--trusted`/`--allow-local-untrusted` 或同时传入时 exit 3，开启 `--json-errors` 时输出结构化 `TEST_RUN_MODE_REQUIRED` / `TEST_RUN_MODE_CONFLICT`）。`local`（`--allow-local-untrusted`）是普通子进程，收据标 `local_untrusted`，只用于本地开发。`trusted`（`--trusted`）支持 Windows 上的 WSL2 隔离后端和 Linux 本机 Bubblewrap 隔离后端（可通过 `--trusted-backend` 显式选择）：把快照复制到临时隔离区，隔离网络与宿主敏感目录，用显式环境变量 allowlist 执行并生成 attestation。预检失败返回 `BLOCKED`，不回退普通子进程；未签名的仓库内 attestation 只代表隔离事实，不代表来源可信，正式来源仍需仓库外执行锚签名。
 
 pass 条件还要求没有 high 级发现、目标 head 未变化、验证记录属于同一 Goal。验证绑定 `target_head_sha`；代码变化后旧验证不自动有效。pass 把目标执行置为 `verified`，fail 置为 `failed`。
 
@@ -201,7 +223,7 @@ pass 条件还要求没有 high 级发现、目标 head 未变化、验证记录
 
 ### L. `reconcile`：知识对账
 
-`reconcile` 关联 Goal、Issue 引用、Agent Run、验证、缺陷、ADR 和当前文档，输出带 severity 的 JSON 或 Markdown 报告。检查包括：已达成的 Goal 仍有未满足标准、有 Goal 没有执行、高等级缺陷、pass 没有验证记录、孤立执行、未验证提交、验证记录缺失、handoff 缺失、base 不是祖先、多个活跃 executor、旧提交验证、Agent 自报 pass、缺陷标为 verified 却没有有效验证记录、修复提交不在历史中、文档审计发现、accepted ADR 未关联。verifier run 不参与未验证提交和并发判断。
+`reconcile` 关联 Goal、Issue 引用、Agent Run、验证、缺陷、ADR 和当前文档，输出带 severity 的 JSON 或 Markdown 报告。检查包括：已达成的 Goal 仍有未满足标准、Goal 存在失效/缺失证据（`goal_invalid_evidence`）、有 Goal 没有执行、高等级缺陷、pass 没有验证记录、孤立执行、未验证提交、验证记录缺失、handoff 缺失、base 不是祖先、多个活跃 executor、旧提交验证、Agent 自报 pass、缺陷标为 verified 却没有有效验证记录、修复提交不在历史中、文档审计发现、accepted ADR 未关联。verifier run 不参与未验证提交和并发判断。
 
 对账只报告，不自动改 canonical 文档、不合并、不关闭任务。报告是可重建的派生数据，不是第二份权威存储。
 

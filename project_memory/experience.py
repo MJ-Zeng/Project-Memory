@@ -294,7 +294,7 @@ def _next_actions(repo: Path, entry: dict, audit_report: dict, goals: list[dict]
             '尚无计时收据：把 PROJECT_TEST_COMMAND 替换为项目测试命令，完成一次验证并生成收据：'
             + _cli_command(repo, 'test-run', '--repo', target, '--command',
                            'PROJECT_TEST_COMMAND', '--trusted')
-            + '；无 WSL2 隔离时显式改用 --allow-local-untrusted')
+            + '；无隔离后端（WSL2/Linux Bubblewrap）时显式改用 --allow-local-untrusted')
     if not actions:
         actions.append(_cli_command(repo, 'doctor', '--repo', target))
     return actions[:limit]

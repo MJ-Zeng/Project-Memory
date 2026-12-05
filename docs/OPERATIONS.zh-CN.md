@@ -4,7 +4,7 @@ kind: "canonical"
 title: "Project Memory 操作手册"
 status: "current"
 owner: "MJ-Zeng"
-updated_at: "2026-11-09"
+updated_at: "2026-12-05"
 last_verified_at: "2026-11-08"
 ---
 
@@ -29,7 +29,7 @@ last_verified_at: "2026-11-08"
      --legacy-root doc/_legacy_2026-10-23
    ```
 
-2. 检查新增文件，补全架构和负责人，修改示例模板。`full` 会生成 CURRENT_STATE，把它改成真实现状，核对后补 `last_verified_at`；`overlay` 不生成入口，需要自己补建，并在配置里设置 `entry_doc`。
+2. 检查新增文件，补全架构和负责人，修改示例模板。`full` 会生成 CURRENT_STATE，把它改成真实现状，核对后补 `last_verified_at`；`overlay` 默认不生成入口，但支持在首次接入时传 `--entry-doc` 复用已有文件或生成 `draft`，核对后再设为 `current` 并补 `last_verified_at`。
 3. 通过 PR 提交。配置 `.github/CODEOWNERS`，开启分支 Ruleset，要求 CI 和人工审查。这些都要在 GitHub 侧完成。
 4. 先用一个真实 Issue 或本地任务 JSON 跑一次 `start`，确认检索到的文档、ADR 和 SHA 是对的。
 5. 为这项工作总结可核验的成功标准，创建 Goal；由授权人转 `approved`，再转 `active`。
@@ -621,13 +621,13 @@ done
 
 ## 已知限制
 
-- 没有在实际 GitHub 仓库上在线运行过，因为没有提供仓库和 Token。Issue、PR、review 和 CI 证据均为 NOT RUN。
+- 历史 MVP 验收阶段未在在线 GitHub 仓库做过完整人机协作试点；`v1.1.0`–`v1.2.1` 已在 GitHub Actions 上实测双平台 CI、签名审批门禁与 Release 来源证明，但 `1.3.0` 候选版的 hosted CI、生产信任锚配置与真实团队试点仍待外部完成。
 - 没有完成跨模型接续实验。Qoder CN 客户端需要手动切换模型，CLI 不调度模型；真实实验只验证了同一模型的独立会话。
 - 没有把 Skill 安装到全局目录；需要用户确认后才执行。
 - 没有自动模型编排或后台调度器；本地记录写有文件锁，跨机器仍靠乐观检查和人工裁决。
 - 没有 GitHub Projects GraphQL 状态读写，也不自动更新 Issue/PR。
 - 不自动判断所有自然语言矛盾，语义冲突要人工对账。
-- `finish` 不独立请求 CI 或 Review API。人工声明和快照只能标成“报告里有这个字段”，不是独立验证。
+- 通用模式 `finish` 不独立请求 CI 或 Review API，人工声明和快照只能标成“报告里有这个字段”；`verify --pr` 与 PR 模式 `finish --verification` 只读核对同一仓库、同一提交的合并状态、check runs 和签名审批，但不写回 GitHub、也不替代人工审查与 Ruleset。
 - 语义嵌入依赖预装本地模型，自动下载和第三方 API 都被禁用。
 - 大仓库的全文检索还需要索引缓存和文档分段优化。
 - Windows 上硬链接不可用时，写入会退回到 `O_CREAT|O_EXCL`，no-clobber 语义保留，但没有测试断电恢复。

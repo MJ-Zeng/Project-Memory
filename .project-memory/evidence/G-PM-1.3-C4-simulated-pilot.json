@@ -1,0 +1,88 @@
+{
+  "schema_version": "1.0",
+  "kind": "isolated_simulated_pilot_evidence",
+  "scope_notice": "ISOLATED_SIMULATED_PILOT_NOT_REAL_TEAM_AND_NOT_PRODUCTION_ANCHORS",
+  "generated_at": "2026-12-05T05:00:28+00:00",
+  "tool_version": "1.3.0",
+  "wheel_sha256": "cfc9fc94e95301c73cf452a7f8843f72e09a077b770eb8f14411884ab2f0e59e",
+  "source_base_commit": "6df07e425ff60aedac40ef1fee833461e2a6ffe1",
+  "isolation_backend": "wsl2-user-mount-pid-net-namespace",
+  "executor_preflight_status": "ready",
+  "verification_id": "VER-c260979ad0ee",
+  "receipt_id": "EXE-5f4fa196de2459a97a5e",
+  "review_criteria_count": 3,
+  "idempotency": {
+    "import_result_first_changed": true,
+    "import_result_second_changed": false,
+    "goal_evidence_first_added": [
+      "C1",
+      "C2",
+      "C3"
+    ],
+    "goal_evidence_second_added": []
+  },
+  "negative_scenarios": {
+    "ephemeral_cache_path_refusal": {
+      "exit_code": 1,
+      "error_code": "EPHEMERAL_EVIDENCE_PATH"
+    },
+    "missing_trust_anchor": {
+      "exit_code": 2,
+      "recommendation": "do_not_close",
+      "blockers": [
+        "test_evidence_present",
+        "independent_verification",
+        "goal_criteria",
+        "docs_impact"
+      ]
+    },
+    "wrong_task_binding": {
+      "exit_code": 2,
+      "recommendation": "do_not_close",
+      "blockers": [
+        "test_evidence_present",
+        "independent_verification",
+        "goal_criteria",
+        "docs_impact"
+      ]
+    }
+  },
+  "positive_rounds": [
+    {
+      "round": 1,
+      "exit_code": 0,
+      "recommendation": "ready_for_local_review",
+      "confirmed_criteria": [
+        "C1",
+        "C2",
+        "C3"
+      ],
+      "blockers": []
+    },
+    {
+      "round": 2,
+      "exit_code": 0,
+      "recommendation": "ready_for_local_review",
+      "confirmed_criteria": [
+        "C1",
+        "C2",
+        "C3"
+      ],
+      "blockers": []
+    },
+    {
+      "round": 3,
+      "exit_code": 0,
+      "recommendation": "ready_for_local_review",
+      "confirmed_criteria": [
+        "C1",
+        "C2",
+        "C3"
+      ],
+      "blockers": []
+    }
+  ],
+  "evidence_unchanged": true,
+  "pm_file_count_checked": 112,
+  "exit_code": 0
+}

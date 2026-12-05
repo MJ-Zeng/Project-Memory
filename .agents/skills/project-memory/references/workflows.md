@@ -89,7 +89,7 @@ project-memory mcp --repo .
 
 `status` 从 canonical 记录派生一屏阻塞与下一步；blocked Goal 同时进入 `blocked_goals`、Markdown「阻塞与风险」和可执行的 `goal show` 恢复动作。`doctor` 检查 Git、配置、工具副本、pytest、入口和 current 审计。两者都不写记录。`status` 的退出码 0 只表示报告生成成功，不表示无阻塞；门禁仍使用 `audit --fail-on high` 等明确命令。`doctor` 同理，失败项要看 JSON 的 `status` 与 `checks`。恢复命令会按已安装启动器、仓库内离线副本或分发目录入口生成；没有启动器时使用当前解释器的绝对路径与 `-I -P` 隔离加载，不依赖裸 `python` 或 `PYTHONPATH`。工具修复明确区分预览与 `--write`；从 vendored CLI 自我同步会改为提示切换新分发目录，而不是给出一条必然失败的命令。
 
-根选项 `--response-profile compact` 只影响 JSON，截断时增加 `_compact`；`--json-errors` 把 `PMError` 和参数错误的 `code`、`message`、`next_command`、`details` 写到 stderr，stdout 不混入错误。参数错误使用 `INVALID_ARGUMENTS`，退出码仍为 2；不加该选项时保留中文用法提示。非法状态 `limit` 使用 `INVALID_LIMIT`，恢复命令会给出允许的范围示例。
+根选项 `--response-profile compact` 只影响 JSON，截断时增加 `_compact`；`--json-errors` 把 `PMError`、参数错误和 `test-run` 模式拒绝（`TEST_RUN_MODE_REQUIRED` / `TEST_RUN_MODE_CONFLICT`，退出码仍为 3）的 `code`、`message`、`next_command`、`details` 写到 stderr，stdout 不混入错误。参数错误使用 `INVALID_ARGUMENTS`，退出码仍为 2；不加该选项时保留中文用法提示。非法状态 `limit` 使用 `INVALID_LIMIT`，临时缓存目录登记为 Goal 测试证据使用 `EPHEMERAL_EVIDENCE_PATH`，恢复命令会给出允许的范围或持久化路径示例。
 
 `mcp` 是 stdio JSON-RPC 服务，只开放三个只读工具：状态、词法检索、验证耗时。它不监听端口，不提供写入、执行、审批或合并能力。工具错误返回 JSON 文本，保留 `PMError` 的 `code`、`message`、`next_command`、`details`；未预期异常统一为 `INTERNAL_ERROR`，不暴露原始异常。`limit` 对目标列表生效且不会被 compact 默认值二次压小；检索 `limit` 只限制结果条数，不截掉条内证据。词法结果带 `matched_terms`，分散命中时附 `excerpts`。耗时 `limit` 只限制 `records`，`by_command`、`invalid` 与汇总仍覆盖全部有效收据。状态 `limit` 可能让阻塞目标占满详情列表；Markdown 会明确提示活跃目标被挤出，而不是误报没有进展。
 
@@ -139,7 +139,7 @@ project-memory goal evidence --repo . --id G-AUTH \
 
 - `verification`：必须是已通过、未过期、且 `target_head_sha` 与被验证执行当前 head 一致的验证记录。
 - `commit`：完整 40 位 SHA，且在当前 HEAD 历史中。
-- `test`：本地日志存在，`exit_code` 为 0。它仍属于自报证据，除非另有独立验证。
+- `test`：仓库内持久化本地日志存在，`exit_code` 为 0（拒绝 `.pytest_cache/`、`.project-memory/cache/` 等临时缓存目录）。它仍属于自报证据，除非另有独立验证。
 - `manual`：必须有 `approved_by`。
 
 受控状态转换：

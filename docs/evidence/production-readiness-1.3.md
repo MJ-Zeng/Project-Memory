@@ -23,9 +23,11 @@ updated_at: "2026-12-05"
 
 ## 来源与采集方式
 
-- 当前候选提交：`c32d67b`（功能分支）；本地 `dev/v1.0` 已合并到 `788aaa5`，模拟反馈文档随后位于功能分支。
+- 本轮基线提交：`6df07e4`（`dev/v1.0` 与 `feat/verification-completion` 同点；本轮改进与证据将随当前提交落盘到 `dev/v1.0`）。
 - CI 定义：`.github/workflows/test.yml` 和 `.github/workflows/release.yml`。
-- 模拟试点：`docs/evidence/pilot-2026-12.md`。
+- 本地打包与离线安装证据：`.project-memory/evidence/G-PM-1.3-C3-packaging-install.log`。
+- 模拟试点：`.project-memory/evidence/G-PM-1.3-C4-simulated-pilot.json` 与 `docs/evidence/pilot-2026-12.md`。
+- 模拟反馈与缺陷闭环记录：`docs/evidence/pilot-feedback-2026-12.md`。
 - Goal：`.project-memory/goals/G-PM-1.3-RELEASE-READINESS.json`。
 
 ## 可复现性
@@ -47,3 +49,4 @@ project-memory finish --repo . --task TASK --verification VER-... --scope local 
 ## 变更记录
 
 - 2026-12-05：把 C1 到 C5 的剩余门禁、责任方和证据形式集中记录，供真实试点接力使用。
+- 2026-12-05（产品演进加固轮）：修正过期的提交引用；把本地打包安装、自包含模拟试点及反馈缺陷记录沉淀为跨检出可复核的持久化证据路径（`.project-memory/evidence/` 与 `docs/evidence/pilot-feedback-2026-12.md`），同时保留外部 hosted CI、生产信任锚与真实团队试点的未达成门禁口径。

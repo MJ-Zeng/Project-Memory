@@ -49,7 +49,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import authority, linux_exec, trusted_exec
-from .common import PMError, canonical_realpath, ensure_inside_repo, git_sha, validate_identifier
+from .common import PMError, atomic_replace, canonical_realpath, ensure_inside_repo, git_sha, validate_identifier
 from .timing import make_timing, normalize_change_start, parse_iso_utc
 
 RECEIPT_SCHEMA = '1.1'
@@ -1031,9 +1031,7 @@ def run_command(repo: Path, command, commit_sha: str | None = None, *,
             receipt['attestation_sha256'] = _sha256_file(repo / attestation_path)
     receipt['content_sha256'] = _canonical_receipt_digest(receipt)
     path = _receipt_path(repo, receipt_id)
-    temp = path.with_suffix('.json.tmp')
-    temp.write_text(json.dumps(receipt, ensure_ascii=False, indent=2), encoding='utf-8')
-    temp.replace(path)
+    atomic_replace(path, json.dumps(receipt, ensure_ascii=False, indent=2))
     return {'receipt': receipt, 'path': path.relative_to(repo).as_posix(),
             'log': log_rel, 'snapshot': snapshot,
             'mode': mode, 'isolation': isolation,

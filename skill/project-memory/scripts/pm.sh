@@ -1,8 +1,64 @@
 #!/usr/bin/env sh
 set -eu
 
+# 纯 POSIX 内建路径解析，避免 Windows PowerShell 直接调用 Git sh.exe 时因 PATH 缺少 dirname/basename 而失败。
+pm_dirname() {
+  p=$1
+  while [ "${p%/}" != "$p" ] && [ "$p" != "/" ]; do
+    case $p in
+      [A-Za-z]:/) break ;;
+    esac
+    p=${p%/}
+  done
+  while [ "${p%\\}" != "$p" ] && [ "$p" != "\\" ]; do
+    case $p in
+      [A-Za-z]:\\) break ;;
+    esac
+    p=${p%\\}
+  done
+  case $p in
+    */*)
+      after=${p##*/}
+      case $after in
+        *\\*)
+          d=${p%\\*}
+          printf '%s\n' "${d:-\\}"
+          ;;
+        *)
+          d=${p%/*}
+          printf '%s\n' "${d:-/}"
+          ;;
+      esac
+      ;;
+    *\\*)
+      d=${p%\\*}
+      printf '%s\n' "${d:-\\}"
+      ;;
+    *)
+      printf '.\n'
+      ;;
+  esac
+}
+
+pm_basename() {
+  p=$1
+  while [ "${p%/}" != "$p" ] && [ "$p" != "/" ]; do
+    p=${p%/}
+  done
+  while [ "${p%\\}" != "$p" ] && [ "$p" != "\\" ]; do
+    p=${p%\\}
+  done
+  case $p in
+    */*) p=${p##*/} ;;
+  esac
+  case $p in
+    *\\*) p=${p##*\\} ;;
+  esac
+  printf '%s\n' "$p"
+}
+
 # 从脚本目录向上定位已初始化的仓库，不依赖调用方 cwd。
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+script_dir=$(CDPATH= cd -- "$(pm_dirname "$0")" && pwd -P)
 repo_root=
 probe=$script_dir
 while :; do
@@ -10,7 +66,7 @@ while :; do
     repo_root=$probe
     break
   fi
-  parent=$(dirname -- "$probe")
+  parent=$(pm_dirname "$probe")
   [ "$parent" != "$probe" ] || break
   probe=$parent
 done
@@ -28,7 +84,7 @@ if [ -z "$python_path" ] || [ ! -x "$python_path" ]; then
 fi
 case $python_path in
   /*|[A-Za-z]:[\\/]*) ;;
-  *) python_path=$(CDPATH= cd -- "$(dirname -- "$python_path")" && pwd -P)/$(basename -- "$python_path") ;;
+  *) python_path=$(CDPATH= cd -- "$(pm_dirname "$python_path")" && pwd -P)/$(pm_basename "$python_path") ;;
 esac
 
 exec "$python_path" -I -P -c \

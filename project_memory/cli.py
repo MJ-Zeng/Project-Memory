@@ -861,13 +861,31 @@ def run(args):
                 emit(review)
     elif args.command == 'test-run':
         if args.trusted and args.allow_local_untrusted:
-            print('project-memory: 拒绝执行：test-run 必须且只能选择一种执行模式，'
-                  '--trusted 与 --allow-local-untrusted 不能同时使用。', file=sys.stderr)
+            message = ('拒绝执行：test-run 必须且只能选择一种执行模式，'
+                       '--trusted 与 --allow-local-untrusted 不能同时使用。')
+            if args.json_errors:
+                error = PMError(
+                    message,
+                    code='TEST_RUN_MODE_CONFLICT',
+                    next_command='只保留 --trusted（隔离执行）或 --allow-local-untrusted（本地无隔离执行）其中一个选项后重试',
+                )
+                print(json_text(error.as_dict()), file=sys.stderr)
+            else:
+                print(f'project-memory: {message}', file=sys.stderr)
             return 3
         if not args.trusted and not args.allow_local_untrusted:
-            print('project-memory: 拒绝执行：test-run 默认不执行未隔离代码。'
-                  '请显式选择 --trusted（隔离执行）或 --allow-local-untrusted'
-                  '（宿主本地执行，无隔离）。', file=sys.stderr)
+            message = ('拒绝执行：test-run 默认不执行未隔离代码。'
+                       '请显式选择 --trusted（隔离执行）或 --allow-local-untrusted'
+                       '（宿主本地执行，无隔离）。')
+            if args.json_errors:
+                error = PMError(
+                    message,
+                    code='TEST_RUN_MODE_REQUIRED',
+                    next_command='补充 --trusted（隔离执行）或 --allow-local-untrusted（本地无隔离执行）后重试',
+                )
+                print(json_text(error.as_dict()), file=sys.stderr)
+            else:
+                print(f'project-memory: {message}', file=sys.stderr)
             return 3
         mode = 'trusted' if args.trusted else 'local'
         if mode == 'local':

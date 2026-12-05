@@ -184,7 +184,25 @@ class ProductExperienceTest(unittest.TestCase):
         self.assertIn('.project-memory/config.json', json.loads(result.stdout)['created'])
         self.assertFalse((self.repo / '.project-memory').exists())
 
+    @staticmethod
+    def _find_posix_sh() -> str | None:
+        direct = shutil.which('sh')
+        if direct:
+            return direct
+        if os.name == 'nt':
+            git = shutil.which('git')
+            if git:
+                git_root = Path(git).resolve().parent.parent
+                for rel in ('usr/bin/sh.exe', 'bin/sh.exe'):
+                    candidate = git_root / rel
+                    if candidate.is_file():
+                        return str(candidate)
+        return None
+
     def test_skill_helper_ignores_hostile_pythonpath(self):
+        shell = self._find_posix_sh()
+        if not shell:
+            self.skipTest('当前环境没有可用的 POSIX sh')
         init(self.repo, 'both')
         script = self.repo / '.agents/skills/project-memory/scripts/pm.sh'
         hostile = Path(self.tmp.name) / 'hostile'
@@ -198,13 +216,16 @@ class ProductExperienceTest(unittest.TestCase):
         env['PYTHON'] = sys.executable.replace('\\', '/')
         env['PYTHONPATH'] = '../hostile'
         env['PYTHONUTF8'] = '1'
-        result = subprocess.run(['sh', str(script), '--version'], cwd=self.repo, env=env,
+        result = subprocess.run([shell, str(script), '--version'], cwd=self.repo, env=env,
                                 capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('project-memory', result.stdout)
         self.assertFalse(marker.exists())
 
     def test_skill_helper_resolves_repo_from_another_cwd(self):
+        shell = self._find_posix_sh()
+        if not shell:
+            self.skipTest('当前环境没有可用的 POSIX sh')
         init(self.repo, 'both')
         script = self.repo / '.agents/skills/project-memory/scripts/pm.sh'
         outside = Path(self.tmp.name) / 'outside'
@@ -212,7 +233,7 @@ class ProductExperienceTest(unittest.TestCase):
         env = os.environ.copy()
         env['PYTHON'] = sys.executable.replace('\\', '/')
         env['PYTHONUTF8'] = '1'
-        result = subprocess.run(['sh', str(script), 'status', '--repo', str(self.repo)],
+        result = subprocess.run([shell, str(script), 'status', '--repo', str(self.repo)],
                                 cwd=outside, env=env, capture_output=True, text=True,
                                 encoding='utf-8')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -220,13 +241,16 @@ class ProductExperienceTest(unittest.TestCase):
         self.assertFalse((outside / '.project-memory').exists())
 
     def test_skill_helper_prefers_project_memory_python(self):
+        shell = self._find_posix_sh()
+        if not shell:
+            self.skipTest('当前环境没有可用的 POSIX sh')
         init(self.repo, 'both')
         script = self.repo / '.agents/skills/project-memory/scripts/pm.sh'
         env = os.environ.copy()
         env['PYTHON'] = 'definitely-not-a-python-executable'
         env['PROJECT_MEMORY_PYTHON'] = sys.executable.replace('\\', '/')
         env['PYTHONUTF8'] = '1'
-        result = subprocess.run(['sh', str(script), '--version'], cwd=self.repo, env=env,
+        result = subprocess.run([shell, str(script), '--version'], cwd=self.repo, env=env,
                                 capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('project-memory', result.stdout)

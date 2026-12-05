@@ -421,8 +421,36 @@ def _valid_http_url(value: str | None) -> bool:
     return valid_http_url(value)
 
 
+EPHEMERAL_EVIDENCE_PREFIXES = (
+    '.pytest_cache/',
+    '.project-memory/cache/',
+    '.mypy_cache/',
+    '.ruff_cache/',
+    '.tox/',
+    '.nox/',
+)
+
+
 def _log_problem(repo: Path, ref: str | None) -> str | None:
     return log_problem(repo, ref)
+
+
+def _ephemeral_evidence_problem(repo: Path, ref: str | None) -> str | None:
+    """Reject disposable cache paths when registering persistent Goal test evidence."""
+    if not ref or _valid_http_url(ref):
+        return None
+    path = Path(ref)
+    if not path.is_absolute():
+        path = repo / path
+    try:
+        relative = path.resolve().relative_to(repo.resolve()).as_posix()
+    except ValueError:
+        return None
+    parts = relative.split('/')
+    if '__pycache__' in parts or any(relative.startswith(prefix) for prefix in EPHEMERAL_EVIDENCE_PREFIXES):
+        return (f'测试证据路径位于临时缓存目录（{relative}），跨工作树或干净检出不可复核；'
+                '请改用仓库内持久化证据路径（例如 .project-memory/evidence/）')
+    return None
 
 
 def _audit_dir(repo: Path) -> Path:
@@ -1739,6 +1767,19 @@ def add_goal_evidence(repo: Path, goal_id: str, criterion_id: str, kind: str, re
         evidence['approved_by'] = approved_by
     if exit_code is not None:
         evidence['exit_code'] = exit_code
+    if kind == 'test':
+        ephemeral_problem = _ephemeral_evidence_problem(repo, evidence['ref'])
+        if ephemeral_problem:
+            _audit_attempt(repo, outcome='rejected', reason='goal_evidence_ephemeral_path',
+                           goal_id=goal_id, criterion_id=criterion_id,
+                           evidence_kind=kind, evidence_ref=evidence.get('ref'),
+                           evidence_trust='invalid', evidence_state='invalid',
+                           verified=False, detail=ephemeral_problem)
+            raise PMError(
+                f'证据无效：{ephemeral_problem}',
+                code='EPHEMERAL_EVIDENCE_PATH',
+                next_command='把可复核日志写入仓库内持久化路径（例如 .project-memory/evidence/）后重新登记，或通过 test-run + verify 绑定执行收据',
+            )
     valid, reason, trust, _, state = _evidence_result(repo, evidence, goal_id, criterion_id)
     if not valid:
         _audit_attempt(repo, outcome='rejected', reason='goal_evidence_invalid',
@@ -3279,9 +3320,11 @@ def reconcile(repo: Path, config: dict | None = None, format: str = 'json') -> d
     goal_by_id = {g.get('id'): g for g in goals}
     verification_by_id = {v.get('verification_id'): v for v in verifications}
 
+    evaluations = {}
     for goal in goals:
         gid = goal.get('id')
         evaluation = evaluate_goal(repo, gid)
+        evaluations[gid] = evaluation
         linked_runs = [r for r in runs if r.get('goal_id') == gid]
         linked_verifications = [v for v in verifications if v.get('goal_id') == gid]
         linked_defects = [d for d in defects if d.get('goal_id') == gid]
@@ -3299,6 +3342,15 @@ def reconcile(repo: Path, config: dict | None = None, format: str = 'json') -> d
                 f'Goal {gid} 的证据状态是 {evaluation["evaluation_status"]}',
                 [gid, *evaluation['blocking']],
                 '为每个必达标准补充带 criterion 映射和独立 coverage 复核的验证证据')
+        for criterion in evaluation.get('criteria', []):
+            cid = criterion.get('id')
+            for ev in criterion.get('evidence', []):
+                if not ev.get('ok') and ev.get('state') == 'invalid':
+                    ref = str(ev.get('ref') or '<missing>')
+                    add('medium', 'goal_invalid_evidence',
+                        f'Goal {gid} 标准 {cid} 存在失效证据（{ev.get("kind")}：{ref}）：{ev.get("reason")}',
+                        [gid, str(cid), ref],
+                        '保留历史记录，不要删改旧证据；请补充可跨检出复核的持久化证据（例如 .project-memory/evidence/ 或签名验证记录）')
         if goal.get('status') in ('approved', 'active') and not linked_runs:
             add('medium', 'goal_without_runs', f'Goal {gid} 没有关联执行记录', [gid],
                 '拆分任务并 run start，或说明为何尚未开始')
@@ -3539,7 +3591,7 @@ def reconcile(repo: Path, config: dict | None = None, format: str = 'json') -> d
             'docs': report['counts'],
         },
         'goals': [{'id': g.get('id'), 'status': g.get('status'),
-                   'satisfied': evaluate_goal(repo, g['id'])['satisfied']} for g in goals],
+                   'satisfied': evaluations[g['id']]['satisfied']} for g in goals],
         'recommended_next_actions': [item['action'] for item in items if item['action']][:10],
         'caveat': '对账只检查结构化记录和文档审计结果；不判断语义是否正确，也不自动修改正式文档。',
     }
