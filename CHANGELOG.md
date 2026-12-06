@@ -2,7 +2,22 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；版本号从 1.0.0 起表示本试点的首个发布门槛。历史以 Git 提交为准。
 
-## [1.4.0] — 2026-12-06
+## [1.5.0] — 2026-12-06
+
+### 新增
+
+- **可交互本地工作台（`project-memory dashboard --serve --writable`）**：
+  - 在 `v1.4.0` 纯标准库本机只读看板基础上，新增 opt-in 的受控可写模式 `--writable`（需配合 `--serve`，单独使用或搭配 `--output`/`--format json` 报 `INVALID_ARGUMENTS`）；默认不传 `--writable` 时行为保持 100% 只读不变（非 `GET`/`HEAD` 仍返回 `HTTP 405 READ_ONLY_DASHBOARD`）。
+  - 新增 `project_memory/workbench.py`：提供 11 项日常/初始化/对账动作的统一表单分发（`handoff`、`decision`、`new-doc`、`goal-create`、`run-start`、`run-checkpoint`、`run-finish`、`defect-update`、`init`、`sync-tooling`、`reconcile`），全部直接复用核心 CLI/API 逻辑（同一套文件锁、路径边界、schema 校验与追加式审计链）。
+  - 看板界面新增「工作台操作」标签页与快捷入口：左侧分组导航、动态校验表单、实时同步生成的等效 CLI 命令（支持一键复制）、Dry-run 预览、结构化回执/错误渲染、本次会话操作记录，以及提交后自动刷新全盘 KPI 与列表；静态/只读模式下工作台自动切换为「命令构建器」。
+  - **多层纵深安全防护与永久治理由红线**：
+    - 写入服务端强制仅监听回环地址，并对所有请求检查 `Host` 与 `Origin` 必须匹配本机回环同端口（防 DNS Rebinding 与跨站请求，拒止 `FORBIDDEN_HOST` / `FORBIDDEN_ORIGIN`）、校验 `Sec-Fetch-Site: same-origin`（存在时）、校验内存随机 32 字节 `X-PM-Write-Token`（`INVALID_WRITE_TOKEN`）、强制 `Content-Type: application/json`（`415`）与 `64 KB` 请求体上限（`413`）；离线导出的静态 HTML 永不包含写入令牌。
+    - 永久禁止高权限动作进入 Web 工作台（`approval`、`goal-transition`、`verify`、`test-run`、`goal-create` 非 `proposed` 状态及 `defect-update` 直标 `verified` 均强制返回 `HTTP 403 WORKBENCH_GOVERNANCE_BLOCKED`）：严禁私钥审批、严禁强标 `achieved`/`verified`、严禁任意 shell 执行或跳过隔离后端。
+- **文档与测试同步**：在 `tests/test_dashboard_and_search.py` 新增涵盖所有请求头/令牌/边界防护与完整写入工作流的端到端自动化测试，并同步更新 `README.md`、`docs/CURRENT_STATE.md`、`docs/OPERATIONS.zh-CN.md`、`project_memory/experience.py`（`guide` 提示）及 Skill 文档。
+
+## [1.4.0] — 2026-12-06（2026-12-06 已发布：Tag `v1.4.0`、GitHub Release 与 6 枚公开制品）
+
+本版于 2026-12-06 通过 PR #78（head `79357ca60eb70eb50c06ce155b592cb8cede7950`，merge `22fa3f12be6a4fc33bd8b990712f30da48db32a2`，树 `d27444fa19c95eab13f29107e74ccdc5674c3304`，审批 `APR-d7dcb30f40ee`，`approval-gate` run `47602905483`）在 hosted 6/6 检查全绿后并入 `dev/v1.0`；annotated tag `v1.4.0`（对象 `91c4f1d6b8c3287769c0508b5d76edfcfa0fc965`）指向 `22fa3f12be6a4fc33bd8b990712f30da48db32a2`，触发 `release #7`（run `47603218808`），GitHub Release id `470875030` 公开并挂 6 枚资产及 SLSA provenance（attestation `76989598`）；制品哈希、来源证明复核与匿名下载端到端实测见 `docs/CURRENT_STATE.md`。
 
 ### 新增
 

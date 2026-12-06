@@ -1,9 +1,11 @@
-"""Zero-dependency, read-only local HTML and loopback web dashboard."""
+"""Zero-dependency local HTML dashboard and opt-in writable loopback workbench."""
 from __future__ import annotations
 
 import datetime as dt
+import hmac
 import ipaddress
 import json
+import secrets
 import socket
 import subprocess
 import sys
@@ -20,10 +22,12 @@ from .experience import doctor_report, status_report
 from .graph import build_graph, lexical_search
 from .knowledge import load_config
 from .timing import timing_report
+from .workbench import WORKBENCH_REDLINES, execute_workbench_action
 
 DASHBOARD_SCHEMA = '1.0'
 DASHBOARD_KIND = 'project_dashboard_report'
 LOOPBACK_HOSTS = frozenset({'127.0.0.1', 'localhost', '::1'})
+MAX_ACTION_BODY_BYTES = 65536
 CSP_HEADER = (
     "default-src 'none'; "
     "style-src 'unsafe-inline'; "
@@ -291,6 +295,13 @@ def dashboard_data(repo: Path, *, limit: int = 20) -> dict:
     status = status_report(repo, limit=limit)
     doctor = doctor_report(repo)
     timing = timing_report(repo, limit=limit)
+    try:
+        cfg = load_config(repo)
+        doc_roots = list(cfg.get('doc_roots') or ['docs'])
+        adr_dir = str(cfg.get('adr_dir') or 'docs/decisions')
+    except PMError:
+        doc_roots = ['docs']
+        adr_dir = 'docs/decisions'
     return {
         'schema_version': DASHBOARD_SCHEMA,
         'kind': DASHBOARD_KIND,
@@ -302,6 +313,8 @@ def dashboard_data(repo: Path, *, limit: int = 20) -> dict:
             'path': str(repo),
             'git_head': git_sha_optional(repo),
             'initialized': (repo / '.project-memory/config.json').is_file(),
+            'doc_roots': doc_roots,
+            'adr_dir': adr_dir,
         },
         'status': status,
         'doctor': doctor,
@@ -312,6 +325,7 @@ def dashboard_data(repo: Path, *, limit: int = 20) -> dict:
         'verifications': _verification_details(repo, limit),
         'graph': _compact_graph(repo),
         'activity': _activity_heatmap(repo, days=84),
+        'workbench_redlines': list(WORKBENCH_REDLINES),
         'starter_commands': [
             {'cmd': 'project-memory init --repo . --install both', 'desc': '首次初始化（已有文档改用 --profile overlay）'},
             {'cmd': 'project-memory status --repo .', 'desc': '开工前一屏看入口、目标、缺陷与阻塞'},
@@ -319,13 +333,14 @@ def dashboard_data(repo: Path, *, limit: int = 20) -> dict:
             {'cmd': 'project-memory handoff --repo . --task TASK --agent AGENT --run-id RUN --completed "..." --remaining "..."', 'desc': '结束会话留下幂等交接记录'},
             {'cmd': 'project-memory audit --repo . --scope current --fail-on high', 'desc': '合并前守住规范文档一致性与新鲜度'},
             {'cmd': 'project-memory dashboard --repo . --serve', 'desc': '打开本地只读可视化看板（仅 127.0.0.1）'},
+            {'cmd': 'project-memory dashboard --repo . --serve --writable', 'desc': '打开可交互本地工作台（带回环 + 随机令牌保护，不含私钥审批）'},
         ],
         'caveat': '本看板仅从仓库内 canonical 记录与文档实时派生只读视图，不是第二权威存储；'
                   '不执行测试、不替代人工审查或审批，也不修改仓库内任何文件。',
     }
 
 
-def _safe_json_for_html(obj: dict) -> str:
+def _safe_json_for_html(obj) -> str:
     raw = json.dumps(obj, ensure_ascii=False, sort_keys=True)
     return (raw.replace('&', '\\u0026')
                .replace('<', '\\u003c')
@@ -334,15 +349,25 @@ def _safe_json_for_html(obj: dict) -> str:
                .replace('\u2029', '\\u2029'))
 
 
-def dashboard_html(report: dict, *, live: bool = False) -> str:
+def dashboard_html(report: dict, *, live: bool = False, writable: bool = False,
+                   write_token: str | None = None) -> str:
     """Render a self-contained, zero-CDN, XSS-safe single-file HTML dashboard."""
     payload = _safe_json_for_html(report)
     live_flag = 'true' if live else 'false'
+    writable_active = bool(live and writable and write_token)
+    writable_flag = 'true' if writable_active else 'false'
+    token_json = _safe_json_for_html(write_token if writable_active else None)
     title_repo = _safe_str((report.get('repo') or {}).get('name'), 'Project Memory')
     safe_title = (title_repo.replace('&', '&amp;').replace('<', '&lt;')
                   .replace('>', '&gt;').replace('"', '&quot;'))
-    return _HTML_TEMPLATE.replace('__TITLE__', safe_title).replace(
-        '__PAYLOAD_JSON__', payload).replace('__LIVE_MODE__', live_flag)
+    return (
+        _HTML_TEMPLATE
+        .replace('__TITLE__', safe_title)
+        .replace('__PAYLOAD_JSON__', payload)
+        .replace('__LIVE_MODE__', live_flag)
+        .replace('__WRITABLE_MODE__', writable_flag)
+        .replace('__WRITE_TOKEN_JSON__', token_json)
+    )
 
 
 def _search_api_payload(repo: Path, query_params: dict[str, list[str]]) -> tuple[int, dict]:
@@ -379,19 +404,84 @@ class _IPv6ThreadingHTTPServer(ThreadingHTTPServer):
     address_family = socket.AF_INET6
 
 
+def _parse_host_and_port(raw_host: str | None) -> tuple[str | None, int | None]:
+    text = str(raw_host or '').strip()
+    if not text or any(ch in text for ch in ('/', '\\', '@', ' ', '\t', '\r', '\n')):
+        return None, None
+    try:
+        parsed = urllib.parse.urlsplit(f'http://{text}')
+    except ValueError:
+        return None, None
+    if parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        return None, None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None, None
+    hostname = parsed.hostname.lower() if parsed.hostname else None
+    return hostname, port
+
+
+def _is_loopback_hostname(hostname: str | None) -> bool:
+    if not hostname:
+        return False
+    if hostname in LOOPBACK_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_allowed_host_header(raw_host: str | None, actual_port: int) -> bool:
+    hostname, port = _parse_host_and_port(raw_host)
+    if not _is_loopback_hostname(hostname):
+        return False
+    if port is None:
+        return actual_port == 80
+    return port == actual_port
+
+
+def _is_allowed_origin_header(raw_origin: str | None, actual_port: int) -> bool:
+    if raw_origin is None:
+        return True
+    text = str(raw_origin).strip()
+    if not text or text.lower() == 'null':
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(text)
+    except ValueError:
+        return False
+    if parsed.scheme != 'http' or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    hostname = parsed.hostname.lower() if parsed.hostname else None
+    if not _is_loopback_hostname(hostname):
+        return False
+    return (port == actual_port) if port is not None else (actual_port == 80)
+
+
 def create_dashboard_server(repo: Path, *, host: str = '127.0.0.1', port: int = 8765,
-                            limit: int = 20) -> ThreadingHTTPServer:
-    """Create a loopback-only, strictly read-only HTTP server for the dashboard."""
+                            limit: int = 20, writable: bool = False) -> ThreadingHTTPServer:
+    """Create a loopback-only HTTP server (strictly read-only unless writable=True)."""
     checked_host = _validate_loopback_host(host)
     checked_port = _validate_port(port)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
         raise PMError('limit 必须是 1 到 20 之间的整数', code='INVALID_LIMIT',
                       next_command='把 --limit 设为 1 到 20 之间的整数')
     resolved_repo = repo.expanduser().resolve()
+    writable_enabled = bool(writable)
+    write_token = secrets.token_urlsafe(32) if writable_enabled else None
 
     class DashboardHandler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):  # noqa: A002
             return
+
+        def _actual_port(self) -> int:
+            return int(self.server.server_address[1])
 
         def _send_bytes(self, status: int, content_type: str, body: bytes, *,
                         extra_headers: dict[str, str] | None = None, head_only: bool = False):
@@ -401,6 +491,7 @@ def create_dashboard_server(repo: Path, *, host: str = '127.0.0.1', port: int = 
             self.send_header('Content-Security-Policy', CSP_HEADER)
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('X-Frame-Options', 'DENY')
+            self.send_header('Referrer-Policy', 'no-referrer')
             self.send_header('Cache-Control', 'no-store')
             if extra_headers:
                 for key, val in extra_headers.items():
@@ -423,17 +514,147 @@ def create_dashboard_server(repo: Path, *, host: str = '127.0.0.1', port: int = 
                 extra_headers={'Allow': 'GET, HEAD'},
             )
 
-        def do_POST(self):  # noqa: N802
-            self._reject_write()
+        def _reject_unsupported_method(self):
+            if not writable_enabled:
+                self._reject_write()
+                return
+            self._send_json(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                {'code': 'METHOD_NOT_ALLOWED',
+                 'message': '可交互工作台仅支持 GET/HEAD 查询与 POST /api/actions/* 写入'},
+                extra_headers={'Allow': 'GET, HEAD, POST'},
+            )
+
+        def _enforce_host_guard(self, *, head_only: bool = False) -> bool:
+            if not writable_enabled:
+                return True
+            if not _is_allowed_host_header(self.headers.get('Host'), self._actual_port()):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {'ok': False, 'code': 'FORBIDDEN_HOST',
+                     'message': '拒绝非本机回环 Host 头（防止 DNS Rebinding）'},
+                    head_only=head_only,
+                )
+                return False
+            return True
+
+        def do_OPTIONS(self):  # noqa: N802
+            self._reject_unsupported_method()
 
         def do_PUT(self):  # noqa: N802
-            self._reject_write()
+            self._reject_unsupported_method()
 
         def do_DELETE(self):  # noqa: N802
-            self._reject_write()
+            self._reject_unsupported_method()
 
         def do_PATCH(self):  # noqa: N802
-            self._reject_write()
+            self._reject_unsupported_method()
+
+        def do_POST(self):  # noqa: N802
+            if not writable_enabled:
+                self._reject_write()
+                return
+            if not self._enforce_host_guard():
+                return
+            if not _is_allowed_origin_header(self.headers.get('Origin'), self._actual_port()):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {'ok': False, 'code': 'FORBIDDEN_ORIGIN',
+                     'message': '拒绝跨源或无效 Origin 请求（防止 CSRF）'},
+                )
+                return
+            fetch_site = self.headers.get('Sec-Fetch-Site')
+            if fetch_site is not None and fetch_site.strip().lower() != 'same-origin':
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {'ok': False, 'code': 'FORBIDDEN_ORIGIN',
+                     'message': '拒绝非 same-origin 跨站写入请求'},
+                )
+                return
+            provided_token = self.headers.get('X-PM-Write-Token') or ''
+            if not write_token or not hmac.compare_digest(provided_token, write_token):
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {'ok': False, 'code': 'INVALID_WRITE_TOKEN',
+                     'message': '缺少或无效的工作台写入令牌（X-PM-Write-Token）'},
+                )
+                return
+
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            prefix = '/api/actions/'
+            if not path.startswith(prefix) or '/' in path[len(prefix):] or not path[len(prefix):]:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {'ok': False, 'code': 'NOT_FOUND', 'message': f'未知写入路径：{path}'},
+                )
+                return
+            action = path[len(prefix):]
+
+            ctype = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+            if ctype != 'application/json':
+                self._send_json(
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    {'ok': False, 'code': 'UNSUPPORTED_MEDIA_TYPE',
+                     'message': '工作台写入接口仅接受 Content-Type: application/json'},
+                )
+                return
+
+            raw_len = self.headers.get('Content-Length')
+            if raw_len is None:
+                self._send_json(
+                    HTTPStatus.LENGTH_REQUIRED,
+                    {'ok': False, 'code': 'INVALID_JSON', 'message': '缺少 Content-Length 请求头'},
+                )
+                return
+            try:
+                content_length = int(raw_len)
+            except ValueError:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {'ok': False, 'code': 'INVALID_JSON', 'message': '无效的 Content-Length 请求头'},
+                )
+                return
+            if content_length < 0:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {'ok': False, 'code': 'INVALID_JSON', 'message': '无效的 Content-Length 请求头'},
+                )
+                return
+            if content_length > MAX_ACTION_BODY_BYTES:
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {'ok': False, 'code': 'PAYLOAD_TOO_LARGE',
+                     'message': f'请求体超过 {MAX_ACTION_BODY_BYTES} 字节上限'},
+                )
+                return
+
+            raw_body = self.rfile.read(content_length) if content_length > 0 else b'{}'
+            try:
+                payload = json.loads(raw_body.decode('utf-8')) if raw_body.strip() else {}
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {'ok': False, 'code': 'INVALID_JSON', 'message': f'JSON 请求体解析失败：{exc}'},
+                )
+                return
+            if not isinstance(payload, dict):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {'ok': False, 'code': 'INVALID_JSON', 'message': 'JSON 请求体必须是对象'},
+                )
+                return
+
+            try:
+                outcome = execute_workbench_action(resolved_repo, action, payload)
+                self._send_json(HTTPStatus.OK, outcome)
+            except PMError as exc:
+                status_code = HTTPStatus.BAD_REQUEST
+                if exc.code == 'WORKBENCH_GOVERNANCE_BLOCKED':
+                    status_code = HTTPStatus.FORBIDDEN
+                elif exc.code == 'UNKNOWN_ACTION':
+                    status_code = HTTPStatus.NOT_FOUND
+                self._send_json(status_code, {'ok': False, **exc.as_dict()})
 
         def do_HEAD(self):  # noqa: N802
             self._dispatch_get(head_only=True)
@@ -442,11 +663,15 @@ def create_dashboard_server(repo: Path, *, host: str = '127.0.0.1', port: int = 
             self._dispatch_get(head_only=False)
 
         def _dispatch_get(self, *, head_only: bool):
+            if not self._enforce_host_guard(head_only=head_only):
+                return
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
             if path in ('/', '/index.html'):
                 report = dashboard_data(resolved_repo, limit=limit)
-                body = dashboard_html(report, live=True).encode('utf-8')
+                body = dashboard_html(
+                    report, live=True, writable=writable_enabled, write_token=write_token,
+                ).encode('utf-8')
                 self._send_bytes(HTTPStatus.OK, 'text/html; charset=utf-8', body, head_only=head_only)
                 return
             if path == '/api/dashboard':
@@ -459,14 +684,20 @@ def create_dashboard_server(repo: Path, *, host: str = '127.0.0.1', port: int = 
                 self._send_json(status, payload, head_only=head_only)
                 return
             if path == '/api/health':
-                self._send_json(HTTPStatus.OK, {'ok': True, 'read_only': True, 'version': __version__},
-                                head_only=head_only)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {'ok': True, 'read_only': not writable_enabled,
+                     'writable': writable_enabled, 'version': __version__},
+                    head_only=head_only,
+                )
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {'code': 'NOT_FOUND', 'message': f'未知路径：{path}'},
                             head_only=head_only)
 
     server_cls = _IPv6ThreadingHTTPServer if ':' in checked_host else ThreadingHTTPServer
     server = server_cls((checked_host, checked_port), DashboardHandler)
+    server.writable = writable_enabled
+    server.write_token = write_token
     return server
 
 
@@ -477,11 +708,18 @@ def dashboard_url(server: ThreadingHTTPServer, host: str) -> str:
 
 
 def serve_dashboard(repo: Path, *, host: str = '127.0.0.1', port: int = 8765,
-                    open_browser: bool = True, limit: int = 20) -> int:
-    server = create_dashboard_server(repo, host=host, port=port, limit=limit)
+                    open_browser: bool = True, limit: int = 20,
+                    writable: bool = False) -> int:
+    server = create_dashboard_server(repo, host=host, port=port, limit=limit, writable=writable)
     url = dashboard_url(server, host)
-    print(f'Project Memory 只读可视化看板已启动：{url}', flush=True)
-    print('安全边界：仅监听本机回环地址，纯只读派生视图，不修改任何仓库文件。按 Ctrl+C 退出。', flush=True)
+    if writable:
+        print(f'Project Memory 可交互本地工作台已启动（--writable）：{url}', flush=True)
+        print('安全边界：仅监听本机回环地址，已启用 Host/Origin 校验与内存随机 Session Token；'
+              '所有写入复用核心校验与文件锁，不包含私钥审批与跳过隔离测试。按 Ctrl+C 退出。', flush=True)
+    else:
+        print(f'Project Memory 只读可视化看板已启动：{url}', flush=True)
+        print('安全边界：仅监听本机回环地址，纯只读派生视图，不修改任何仓库文件。'
+              '如需在界面内直接执行日常写入操作，请追加 --writable。按 Ctrl+C 退出。', flush=True)
     if open_browser:
         try:
             webbrowser.open(url)
@@ -490,7 +728,7 @@ def serve_dashboard(repo: Path, *, host: str = '127.0.0.1', port: int = 8765,
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print('\n已关闭 Project Memory 只读看板。', file=sys.stderr)
+        print('\n已关闭 Project Memory 看板服务。', file=sys.stderr)
     finally:
         server.server_close()
     return 0
@@ -501,7 +739,7 @@ _HTML_TEMPLATE = r'''<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>__TITLE__ — Project Memory 只读看板</title>
+<title>__TITLE__ — Project Memory 看板与工作台</title>
 <style>
 :root {
   --bg: #f6f8fa;
@@ -605,6 +843,8 @@ body {
   font-size: 12px;
   font-weight: 600;
   border: 1px solid transparent;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .badge-ok { background: var(--ok-bg); color: var(--ok); }
 .badge-warn { background: var(--warn-bg); color: var(--warn); }
@@ -625,12 +865,19 @@ body {
   flex-shrink: 0;
 }
 .btn:hover { background: var(--surface-alt); }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.btn-sm { padding: 3px 8px; font-size: 11px; }
 .btn-primary {
   background: var(--accent);
   color: #fff;
   border-color: var(--accent);
 }
-.btn-primary:hover { filter: brightness(0.95); }
+.btn-primary:hover:not(:disabled) { filter: brightness(0.95); }
+.btn-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-color: var(--warn);
+}
 .container {
   max-width: 1320px;
   margin: 0 auto;
@@ -893,6 +1140,182 @@ pre.code-block {
   border-bottom: 1px solid var(--border);
 }
 .search-item:last-child { border-bottom: none; }
+.wb-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.wb-quickbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.wb-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  margin-bottom: 16px;
+  box-shadow: var(--shadow);
+}
+.wb-banner.writable {
+  border-color: var(--ok);
+  background: var(--surface);
+}
+.wb-banner.readonly {
+  border-color: var(--warn);
+  background: var(--surface);
+}
+.wb-layout {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 960px) {
+  .wb-layout { grid-template-columns: 1fr; }
+}
+.wb-nav {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  box-shadow: var(--shadow);
+}
+.wb-group-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 10px 6px 6px;
+}
+.wb-group-title:first-child { margin-top: 2px; }
+.wb-nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text);
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  cursor: pointer;
+  margin-bottom: 4px;
+}
+.wb-nav-item:hover { background: var(--surface-alt); }
+.wb-nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.wb-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 720px) {
+  .wb-form-grid { grid-template-columns: 1fr; }
+}
+.wb-field { display: flex; flex-direction: column; gap: 5px; }
+.wb-field.full { grid-column: 1 / -1; }
+.wb-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.wb-req { color: var(--danger); margin-left: 3px; }
+.wb-input, .wb-select, .wb-textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 13px;
+}
+.wb-input.mono, .wb-textarea.mono { font-family: var(--mono); font-size: 12px; }
+.wb-textarea { min-height: 76px; resize: vertical; }
+.wb-input:focus, .wb-select:focus, .wb-textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  background: var(--surface);
+}
+.wb-help { font-size: 11px; color: var(--muted); }
+.wb-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.wb-feedback {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  background: var(--surface-alt);
+  font-size: 13px;
+}
+.wb-feedback.ok { border-left-color: var(--ok); }
+.wb-feedback.err { border-left-color: var(--danger); }
+.wb-feedback.info { border-left-color: var(--accent); }
+.wb-redline-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 720px) {
+  .wb-redline-grid { grid-template-columns: 1fr; }
+}
+.wb-redline-item {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+.inline-actions {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.btn-sm {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+.wb-nav-tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+.wb-code {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface-alt);
+}
 </style>
 </head>
 <body>
@@ -907,6 +1330,7 @@ pre.code-block {
   </div>
   <div class="meta-row">
     <span class="mono" id="generated-at" style="color:var(--muted)"></span>
+    <button class="btn btn-primary" id="quick-workbench-btn">工作台操作</button>
     <button class="btn" id="refresh-btn" style="display:none">立即刷新</button>
     <button class="btn" id="theme-btn">深/浅色</button>
   </div>
@@ -924,6 +1348,7 @@ pre.code-block {
 
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="overview">总览与行动</button>
+    <button class="tab" data-tab="workbench" id="tab-btn-workbench">工作台操作</button>
     <button class="tab" data-tab="goals">目标与执行</button>
     <button class="tab" data-tab="verification">验证、缺陷与耗时</button>
     <button class="tab" data-tab="knowledge">文档审计与知识图谱</button>
@@ -931,6 +1356,7 @@ pre.code-block {
   </nav>
 
   <section id="panel-overview" class="panel active"></section>
+  <section id="panel-workbench" class="panel"></section>
   <section id="panel-goals" class="panel"></section>
   <section id="panel-verification" class="panel"></section>
   <section id="panel-knowledge" class="panel"></section>
@@ -943,11 +1369,18 @@ pre.code-block {
 <script>
 (function () {
   const LIVE_MODE = __LIVE_MODE__;
+  const WRITABLE_MODE = __WRITABLE_MODE__;
+  const WRITE_TOKEN = __WRITE_TOKEN_JSON__;
   let DATA = JSON.parse(document.getElementById('pm-dashboard-data').textContent);
   let activeTab = 'overview';
   let graphTypeFilter = 'all';
   let auditSeverityFilter = 'all';
   let selectedNodeId = null;
+  let selectedActionId = (DATA.repo && !DATA.repo.initialized) ? 'init' : 'handoff';
+  const wbFormValues = {};
+  let wbLastResult = null;
+  const wbHistory = [];
+  let wbBusy = false;
 
   function el(tag, attrs, ...children) {
     const node = document.createElement(tag);
@@ -1170,11 +1603,641 @@ pre.code-block {
     const ob = document.getElementById('overall-badge');
     ob.textContent = overall === 'no_blocking_signals' ? '无阻塞信号' : '需关注 (' + overall + ')';
     ob.className = 'badge ' + (overall === 'no_blocking_signals' ? 'badge-ok' : 'badge-warn');
-    document.getElementById('mode-badge').textContent = LIVE_MODE ? '本机只读实时服务' : '离线只读静态快照';
+    const mb = document.getElementById('mode-badge');
+    if (WRITABLE_MODE) {
+      mb.textContent = '可交互工作台（--writable · 令牌已保护）';
+      mb.className = 'badge badge-warn';
+    } else {
+      mb.textContent = LIVE_MODE ? '本机只读实时服务' : '离线只读静态快照';
+      mb.className = 'badge badge-info';
+    }
+    const wbTab = document.getElementById('tab-btn-workbench');
+    if (wbTab) {
+      wbTab.textContent = '';
+      wbTab.appendChild(document.createTextNode(WRITABLE_MODE ? '工作台操作' : '工作台操作（命令构建）'));
+      if (WRITABLE_MODE) wbTab.appendChild(el('span', { class: 'wb-dot', title: '可写模式已启用' }));
+    }
     document.getElementById('generated-at').textContent = '生成时间 ' + (DATA.generated_at || '');
     const refreshBtn = document.getElementById('refresh-btn');
     refreshBtn.style.display = LIVE_MODE ? 'inline-block' : 'none';
-    document.getElementById('footer-caveat').textContent = DATA.caveat || '';
+    document.getElementById('footer-caveat').textContent = WRITABLE_MODE
+      ? '本工作台运行在 --serve --writable 回环受控模式：日常写入直接复用核心校验、文件锁与追加式审计链；绝不持有审批私钥、不跳过隔离测试、不强标 Goal achieved 或 Defect verified。'
+      : (DATA.caveat || '');
+  }
+
+  function switchTab(tabName) {
+    activeTab = tabName;
+    document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.getAttribute('data-tab') === tabName));
+    document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + tabName));
+  }
+
+  function openWorkbench(actionId, prefill) {
+    selectedActionId = actionId;
+    if (prefill && typeof prefill === 'object') {
+      wbFormValues[actionId] = Object.assign(defaultActionState(actionId), wbFormValues[actionId] || {}, prefill);
+    }
+    switchTab('workbench');
+    renderWorkbench();
+    const host = document.getElementById('panel-workbench');
+    if (host && host.scrollIntoView) host.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function suggestRunId() {
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return 'run-' + now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' + pad(now.getHours()) + pad(now.getMinutes());
+  }
+
+  function defaultActionState(actionId) {
+    const docRoot = ((DATA.repo && DATA.repo.doc_roots) || ['docs'])[0] || 'docs';
+    const firstGoal = ((DATA.goals || []).find(g => g.status === 'active') || (DATA.goals || [])[0] || {}).id || '';
+    const activeRun = (DATA.runs || []).find(r => ['running', 'queued', 'paused'].includes(r.status)) || (DATA.runs || [])[0] || {};
+    const openDefect = (DATA.defects || []).find(d => d.status !== 'verified') || {};
+    const headSha = (DATA.repo && DATA.repo.git_head) || '';
+    const map = {
+      handoff: { task: '', agent: 'human-workbench', run_id: suggestRunId(), completed: '', remaining: '', blockers: '', evidence: '', base_sha: '' },
+      decision: { title: '', topic: '', issue: '', owner: '', options: '', rationale: '', supersedes: '' },
+      'new-doc': { id: '', title: '', kind: 'canonical', status: 'draft', owner: '', path: docRoot + '/', issue: '' },
+      'goal-create': { id: '', title: '', background: '', outcome: '', owner: '', criteria: '', issues: '', adrs: '', constraints: '' },
+      'run-start': { goal_id: firstGoal, task: '', run_id: suggestRunId(), agent: 'codex', model_provider: 'openai', model_id: 'gpt-5', role: 'executor', status: 'running', branch: '', base_sha: '' },
+      'run-checkpoint': { task: activeRun.task || '', run_id: activeRun.run_id || '', completed: '', remaining: '', blockers: '', evidence: '', note: '' },
+      'run-finish': { task: activeRun.task || '', run_id: activeRun.run_id || '', status: 'submitted', head_sha: '', completed: '', remaining: '', blockers: '', evidence: '', next_actions: '', open_questions: '' },
+      'defect-update': { defect_id: openDefect.defect_id || '', status: 'fixed', fixed_in_sha: headSha, note: '' },
+      init: { install: 'both', profile: 'full', docs_root: '', entry_doc: '' },
+      'sync-tooling': { write: false },
+      reconcile: {},
+    };
+    return Object.assign({}, map[actionId] || {});
+  }
+
+  function getActionState(actionId) {
+    if (!wbFormValues[actionId]) wbFormValues[actionId] = defaultActionState(actionId);
+    return wbFormValues[actionId];
+  }
+
+  function shQuote(v) {
+    const s = String(v === undefined || v === null ? '' : v);
+    if (!s) return '""';
+    return /^[A-Za-z0-9_./:@=-]+$/.test(s) ? s : ('"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"');
+  }
+
+  function splitLines(v) {
+    return String(v || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  }
+
+  function splitCsv(v) {
+    return String(v || '').split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean);
+  }
+
+  function buildCliPreview(actionId, st, dryRun) {
+    const parts = ['project-memory'];
+    const addOpt = (flag, val) => { if (val !== undefined && val !== null && String(val).trim() !== '') parts.push(flag, shQuote(String(val).trim())); };
+    const addRep = (flag, arr) => { arr.forEach(x => parts.push(flag, shQuote(x))); };
+    if (actionId === 'handoff') {
+      parts.push('handoff', '--repo', '.');
+      addOpt('--task', st.task); addOpt('--agent', st.agent); addOpt('--run-id', st.run_id); addOpt('--base-sha', st.base_sha);
+      addRep('--completed', splitLines(st.completed)); addRep('--remaining', splitLines(st.remaining));
+      addRep('--blocker', splitLines(st.blockers)); addRep('--evidence', splitLines(st.evidence));
+    } else if (actionId === 'decision') {
+      parts.push('decision', '--repo', '.');
+      addOpt('--title', st.title); addOpt('--topic', st.topic); addOpt('--issue', st.issue);
+      addOpt('--owner', st.owner); addOpt('--options', st.options); addOpt('--rationale', st.rationale); addOpt('--supersedes', st.supersedes);
+    } else if (actionId === 'new-doc') {
+      parts.push('new-doc', '--repo', '.');
+      addOpt('--id', st.id); addOpt('--title', st.title); addOpt('--kind', st.kind); addOpt('--status', st.status);
+      addOpt('--owner', st.owner); addOpt('--path', st.path); addOpt('--issue', st.issue);
+    } else if (actionId === 'goal-create') {
+      parts.push('goal', 'create', '--repo', '.');
+      addOpt('--id', st.id); addOpt('--title', st.title); addOpt('--background', st.background);
+      addOpt('--outcome', st.outcome); addOpt('--owner', st.owner); addOpt('--status', 'proposed');
+      addRep('--criterion', splitLines(st.criteria)); addRep('--issue', splitCsv(st.issues));
+      addRep('--adr', splitCsv(st.adrs)); addRep('--constraint', splitLines(st.constraints));
+      if (dryRun) parts.push('--dry-run');
+    } else if (actionId === 'run-start') {
+      parts.push('run', 'start', '--repo', '.');
+      addOpt('--goal', st.goal_id); addOpt('--task', st.task); addOpt('--run-id', st.run_id);
+      addOpt('--agent', st.agent); addOpt('--model-provider', st.model_provider); addOpt('--model-id', st.model_id);
+      addOpt('--role', st.role); addOpt('--status', st.status); addOpt('--branch', st.branch); addOpt('--base-sha', st.base_sha);
+      if (dryRun) parts.push('--dry-run');
+    } else if (actionId === 'run-checkpoint') {
+      parts.push('run', 'checkpoint', '--repo', '.');
+      addOpt('--task', st.task); addOpt('--run-id', st.run_id); addOpt('--note', st.note);
+      addRep('--completed', splitLines(st.completed)); addRep('--remaining', splitLines(st.remaining));
+      addRep('--blocker', splitLines(st.blockers)); addRep('--evidence', splitLines(st.evidence));
+    } else if (actionId === 'run-finish') {
+      parts.push('run', 'finish', '--repo', '.');
+      addOpt('--task', st.task); addOpt('--run-id', st.run_id); addOpt('--status', st.status); addOpt('--head-sha', st.head_sha);
+      addRep('--completed', splitLines(st.completed)); addRep('--remaining', splitLines(st.remaining));
+      addRep('--blocker', splitLines(st.blockers)); addRep('--evidence', splitLines(st.evidence));
+      addRep('--next-action', splitLines(st.next_actions)); addRep('--open-question', splitLines(st.open_questions));
+      if (dryRun) parts.push('--dry-run');
+    } else if (actionId === 'defect-update') {
+      parts.push('defect', 'update', '--repo', '.');
+      addOpt('--id', st.defect_id); addOpt('--status', st.status); addOpt('--fixed-in-sha', st.fixed_in_sha); addOpt('--note', st.note);
+      if (dryRun) parts.push('--dry-run');
+    } else if (actionId === 'init') {
+      parts.push('init', '--repo', '.');
+      addOpt('--install', st.install); addOpt('--profile', st.profile); addOpt('--docs-root', st.docs_root); addOpt('--entry-doc', st.entry_doc);
+    } else if (actionId === 'sync-tooling') {
+      parts.push('sync-tooling', '--repo', '.');
+      if (st.write && !dryRun) parts.push('--write');
+    } else if (actionId === 'reconcile') {
+      parts.push('reconcile', '--repo', '.');
+    }
+    return parts.join(' ');
+  }
+
+  const WB_CATALOG = [
+    { group: '日常记忆写入', id: 'handoff', label: '写任务交接', tag: 'handoff', badge: '幂等不覆盖', dryRun: false,
+      desc: '为当前会话留下结构化交接记录（状态固定为 reported_unverified），供下一位人或 Agent 无损接手。' },
+    { group: '日常记忆写入', id: 'decision', label: '记架构决策', tag: 'decision', badge: '固定 proposed', dryRun: false,
+      desc: '自动分配 ADR 编号并在配置目录生成 Proposed 状态决策草稿，不自动批准。' },
+    { group: '日常记忆写入', id: 'new-doc', label: '新建文档骨架', tag: 'new-doc', badge: '绝不覆盖已有文件', dryRun: false,
+      desc: '在规范文档根目录下按固定 frontmatter 生成 canonical（draft/in_flight）或 evidence 文档骨架。' },
+    { group: '目标、执行与缺陷', id: 'goal-create', label: '创建目标草案', tag: 'goal create', badge: '仅允许 proposed', dryRun: true,
+      desc: '起草带必达成功标准（Success Criteria）的目标草案；审批或达成需另经人工核验流程。' },
+    { group: '目标、执行与缺陷', id: 'run-start', label: '登记执行', tag: 'run start', badge: '可恢复执行', dryRun: true,
+      desc: '为指定 Goal 登记一次可恢复的 Agent/人工执行记录，绑定当前 Git 基线。' },
+    { group: '目标、执行与缺陷', id: 'run-checkpoint', label: '写入检查点', tag: 'checkpoint', badge: '不可变追加', dryRun: false,
+      desc: '为活跃执行追加带序号的不可变检查点，防止长任务中断丢失上下文。' },
+    { group: '目标、执行与缺陷', id: 'run-finish', label: '结束执行交接', tag: 'run finish', badge: '生成 1.2 交接', dryRun: true,
+      desc: '结束一次执行并写入 1.2 交接记录（submitted/failed/cancelled），不能直接置为 verified。' },
+    { group: '目标、执行与缺陷', id: 'defect-update', label: '更新缺陷状态', tag: 'defect update', badge: '禁止直标 verified', dryRun: true,
+      desc: '按状态机推进缺陷（fixed 时需提供存在的修复提交 SHA）；闭环 verified 只能来自独立通过验证。' },
+    { group: '初始化与一致性', id: 'init', label: '初始化 / 补装 Skill', tag: 'init', badge: '非破坏初始化', dryRun: false,
+      desc: '在空仓库或已有文档仓库（overlay）中非破坏性地初始化 .project-memory 与 Skill 副本。' },
+    { group: '初始化与一致性', id: 'sync-tooling', label: '同步仓库工具副本', tag: 'sync-tooling', badge: '支持预览/写入', dryRun: true,
+      desc: '预览或刷新 .project-memory/tooling 离线副本，不覆盖 .agents/.claude Skill 且不删 extra 文件。' },
+    { group: '初始化与一致性', id: 'reconcile', label: '全仓一致性对账', tag: 'reconcile', badge: '只读核对', dryRun: false,
+      desc: '跨 Goal、Run、Verification、Defect 与文档执行一致性对账，实时输出需关注的阻塞项与建议动作。' },
+  ];
+
+  async function submitWorkbenchAction(actionId, dryRunOverride) {
+    if (!WRITABLE_MODE || wbBusy) return;
+    const st = Object.assign({}, getActionState(actionId));
+    const payload = {};
+    if (actionId === 'sync-tooling') {
+      payload.write = dryRunOverride ? false : Boolean(st.write);
+    } else if (actionId !== 'reconcile') {
+      for (const [k, v] of Object.entries(st)) {
+        if (v !== '' && v !== null && v !== undefined) payload[k] = v;
+      }
+      if (typeof dryRunOverride === 'boolean') payload.dry_run = dryRunOverride;
+    }
+    wbBusy = true;
+    renderWorkbench();
+    try {
+      const resp = await fetch('/api/actions/' + encodeURIComponent(actionId), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-PM-Write-Token': WRITE_TOKEN || '',
+        },
+        body: JSON.stringify(payload),
+      });
+      const body = await resp.json();
+      const entry = {
+        at: new Date().toLocaleTimeString(),
+        action: actionId,
+        ok: resp.ok && body.ok === true,
+        status: resp.status,
+        dryRun: Boolean(body.dry_run),
+        payload: body,
+      };
+      wbLastResult = entry;
+      wbHistory.unshift(entry);
+      if (wbHistory.length > 15) wbHistory.pop();
+      if (entry.ok && !entry.dryRun && actionId !== 'reconcile') {
+        const dashResp = await fetch('/api/dashboard');
+        if (dashResp.ok) {
+          DATA = await dashResp.json();
+          if (actionId === 'handoff' || actionId === 'run-start') {
+            wbFormValues[actionId].run_id = suggestRunId();
+          }
+          renderAll();
+          return;
+        }
+      }
+    } catch (err) {
+      wbLastResult = {
+        at: new Date().toLocaleTimeString(),
+        action: actionId,
+        ok: false,
+        status: 0,
+        dryRun: Boolean(dryRunOverride),
+        payload: { code: 'NETWORK_ERROR', message: String(err) },
+      };
+      wbHistory.unshift(wbLastResult);
+    } finally {
+      wbBusy = false;
+      renderWorkbench();
+    }
+  }
+
+  function renderActionOutcome(entry) {
+    if (!entry) return null;
+    const p = entry.payload || {};
+    if (!entry.ok) {
+      return el('div', { class: 'wb-feedback err', style: 'margin-top:0;margin-bottom:14px', id: 'wb-outcome' },
+        el('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px' },
+          statusBadge('执行失败 · HTTP ' + entry.status, 'danger'),
+          p.code ? el('span', { class: 'mono' }, p.code) : null,
+          el('span', { class: 'mono', style: 'color:var(--muted)' }, entry.at)
+        ),
+        el('div', { style: 'font-weight:600;margin-bottom:4px' }, p.message || '请求被拒绝或参数校验未通过'),
+        p.next_command ? el('div', { class: 'mono', style: 'font-size:12px;color:var(--muted)' }, '建议：' + p.next_command) : null
+      );
+    }
+    const res = p.result || {};
+    const summaryBits = [];
+    if (res.path) summaryBits.push('文件：' + res.path);
+    if (res.stored_at) summaryBits.push('已写入：' + res.stored_at);
+    if (res.goal && res.goal.id) summaryBits.push('Goal：' + res.goal.id + ' (' + res.goal.status + ')');
+    if (res.run && res.run.run_id) summaryBits.push('Run：' + res.run.run_id + ' (' + res.run.status + ')');
+    if (res.defect && res.defect.defect_id) summaryBits.push('Defect：' + res.defect.defect_id + ' → ' + res.defect.status);
+    if (res.created && Array.isArray(res.created)) summaryBits.push('新建文件：' + res.created.length + ' 个');
+    if (res.kind === 'tooling_sync_report') {
+      summaryBits.push('新增 ' + (res.added || []).length + ' / 变更 ' + (res.changed || []).length + ' / 已写入 ' + (res.written || []).length + ' / 未变 ' + (res.unchanged || 0));
+    }
+    if (res.kind === 'knowledge_reconciliation' || res.items) {
+      const c = res.counts || {};
+      summaryBits.push('对账发现：High ' + (c.high || 0) + ' / Med ' + (c.medium || 0) + ' / Low ' + (c.low || 0));
+    }
+    const detailsEl = el('details', { style: 'margin-top:8px' },
+      el('summary', { style: 'cursor:pointer;font-size:12px;color:var(--muted)' }, '展开完整 JSON 回执'),
+      el('pre', { class: 'code-block', style: 'margin-top:6px;max-height:240px;overflow:auto' }, JSON.stringify(res, null, 2))
+    );
+    const box = el('div', { class: 'wb-feedback ' + (entry.dryRun ? 'info' : 'ok'), style: 'margin-top:0;margin-bottom:14px', id: 'wb-outcome' },
+      el('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px' },
+        statusBadge(entry.dryRun ? '预览完成（未落盘）' : '已写入并刷新看板', entry.dryRun ? 'warn' : 'ok'),
+        el('span', { class: 'mono' }, entry.action),
+        el('span', { class: 'mono', style: 'color:var(--muted)' }, entry.at)
+      ),
+      summaryBits.length ? el('div', { class: 'mono', style: 'font-weight:600;margin-bottom:6px' }, summaryBits.join(' · ')) : null
+    );
+    if (res.warnings && res.warnings.length) {
+      box.appendChild(el('div', { style: 'font-size:12px;margin-bottom:6px' }, '提醒：' + res.warnings.join('；')));
+    }
+    if (res.items && Array.isArray(res.items) && res.items.length) {
+      const rRows = res.items.slice(0, 15).map(it => [
+        statusBadge(it.severity || '—', checkLevel(it.severity)),
+        el('span', { class: 'mono nowrap' }, it.code || '—'),
+        it.message || '—',
+        it.action || '—',
+      ]);
+      box.appendChild(el('div', { style: 'margin-top:8px;background:var(--surface);border-radius:8px;padding:6px' },
+        makeTable(['级别', '规则码', '说明', '建议动作'], rRows, '无对账异常。')
+      ));
+    }
+    box.appendChild(detailsEl);
+    return box;
+  }
+
+  function renderWorkbenchForm(spec) {
+    const st = getActionState(spec.id);
+    const grid = el('div', { class: 'wb-form-grid' });
+    const cliTextNode = el('div', { class: 'cmd-text', id: 'wb-cli-preview' }, buildCliPreview(spec.id, st, false));
+
+    function updateCli() {
+      cliTextNode.textContent = buildCliPreview(spec.id, st, false);
+    }
+
+    function addInput(key, label, opts) {
+      opts = opts || {};
+      const wrap = el('div', { class: 'wb-field' + (opts.full ? ' full' : '') });
+      const cleanLabel = label.replace(/\*$/, '').trim();
+      const lbl = el('label', { class: 'wb-label', for: 'wb-f-' + key },
+        el('span', null, cleanLabel, label.includes('*') ? el('span', { class: 'wb-req' }, '*') : null),
+        opts.hint ? el('span', { class: 'wb-help' }, opts.hint) : null
+      );
+      wrap.appendChild(lbl);
+      let ctrl;
+      if (opts.kind === 'textarea') {
+        ctrl = el('textarea', { class: 'wb-textarea mono', id: 'wb-f-' + key, placeholder: opts.placeholder || '' });
+        ctrl.value = st[key] || '';
+        ctrl.addEventListener('input', () => { st[key] = ctrl.value; updateCli(); });
+      } else if (opts.kind === 'select') {
+        ctrl = el('select', { class: 'wb-select', id: 'wb-f-' + key });
+        (opts.options || []).forEach(opt => {
+          const val = typeof opt === 'string' ? opt : opt.value;
+          const txt = typeof opt === 'string' ? opt : opt.label;
+          const o = el('option', { value: val }, txt);
+          if (String(st[key]) === String(val)) o.selected = true;
+          ctrl.appendChild(o);
+        });
+        ctrl.addEventListener('change', () => {
+          st[key] = ctrl.value;
+          if (opts.onChange) opts.onChange(ctrl.value);
+          updateCli();
+        });
+      } else if (opts.kind === 'checkbox') {
+        const chk = el('input', { type: 'checkbox', id: 'wb-f-' + key });
+        chk.checked = Boolean(st[key]);
+        chk.addEventListener('change', () => { st[key] = chk.checked; updateCli(); });
+        ctrl = el('label', { style: 'display:flex;align-items:center;gap:8px;font-weight:400;cursor:pointer' }, chk, opts.checkLabel || cleanLabel);
+      } else {
+        ctrl = el('input', { class: 'wb-input' + (opts.mono ? ' mono' : ''), id: 'wb-f-' + key, type: opts.type || 'text', placeholder: opts.placeholder || '' });
+        ctrl.value = st[key] || '';
+        ctrl.addEventListener('input', () => { st[key] = ctrl.value; updateCli(); });
+      }
+      wrap.appendChild(ctrl);
+      if (opts.extra) wrap.appendChild(opts.extra);
+      grid.appendChild(wrap);
+    }
+
+    if (spec.id === 'handoff') {
+      addInput('task', '任务 ID *', { placeholder: '例如 T-101 或 Issue 编号 42', mono: true });
+      addInput('agent', 'Agent / 执行者 *', { placeholder: '例如 human-workbench / codex', mono: true });
+      addInput('run_id', 'Run ID *', { placeholder: '全局唯一，例如 run-20261206-01', mono: true });
+      addInput('base_sha', 'Base SHA（可选）', { placeholder: '留空自动读取当前 Git HEAD', hint: '40 位提交 SHA', mono: true });
+      addInput('completed', '已完成工作（每行一条）', { kind: 'textarea', full: true, placeholder: '已完成项 1\n已完成项 2' });
+      addInput('remaining', '剩余工作（每行一条）', { kind: 'textarea', full: true, placeholder: '待继续项 1' });
+      addInput('blockers', '阻塞项（可选，每行一条）', { kind: 'textarea', placeholder: '外部依赖或风险' });
+      addInput('evidence', '证据引用（可选，每行一条）', { kind: 'textarea', placeholder: '文件路径、日志或测试输出指针' });
+    } else if (spec.id === 'decision') {
+      addInput('title', '决策标题 *', { full: true, placeholder: '例如 采用只读回环工作台令牌校验' });
+      addInput('topic', '主题 topic *', { placeholder: '例如 security / architecture / ui', mono: true });
+      addInput('issue', '关联 Issue 编号 *', { type: 'number', placeholder: '例如 78', mono: true });
+      addInput('owner', '负责人 owner *', { placeholder: '例如 team 或邮箱/用户名' });
+      addInput('supersedes', '替代旧 ADR（可选）', { placeholder: '例如 ADR-0002', mono: true });
+      addInput('options', '备选方案（可选）', { kind: 'textarea', full: true, placeholder: '方案 A vs 方案 B 的权衡' });
+      addInput('rationale', '提议与理由 *', { kind: 'textarea', full: true, placeholder: '说明为何选择该方案与边界约束' });
+    } else if (spec.id === 'new-doc') {
+      const docRoot = ((DATA.repo && DATA.repo.doc_roots) || ['docs'])[0] || 'docs';
+      addInput('id', '文档 ID *', { placeholder: '例如 DOC-WORKBENCH-001', mono: true });
+      addInput('owner', '负责人 owner *', { placeholder: '例如 team' });
+      addInput('title', '文档标题 *', { full: true, placeholder: '例如 本地工作台安全边界设计' });
+      addInput('kind', '文档类型 kind *', {
+        kind: 'select',
+        options: [{ value: 'canonical', label: 'canonical（规范文档）' }, { value: 'evidence', label: 'evidence（证据记录）' }],
+        onChange: val => {
+          st.status = val === 'evidence' ? 'evidence' : 'draft';
+          renderWorkbench();
+        },
+      });
+      const statusOpts = st.kind === 'evidence'
+        ? [{ value: 'evidence', label: 'evidence' }]
+        : [{ value: 'draft', label: 'draft（草稿）' }, { value: 'in_flight', label: 'in_flight（进行中）' }];
+      if (!statusOpts.some(o => o.value === st.status)) st.status = statusOpts[0].value;
+      addInput('status', '初始状态 status *', { kind: 'select', options: statusOpts });
+      addInput('path', '相对文档路径 *', { full: true, mono: true, placeholder: docRoot + '/architecture/workbench.md', hint: '须在 ' + ((DATA.repo && DATA.repo.doc_roots) || ['docs']).join(', ') + ' 下且以 .md 结尾' });
+      addInput('issue', '关联 Issue（可选）', { type: 'number', placeholder: '正整数', mono: true });
+    } else if (spec.id === 'goal-create') {
+      addInput('id', 'Goal ID *', { placeholder: '例如 G-PM-1.5-WORKBENCH', mono: true });
+      addInput('owner', '负责人 owner *', { placeholder: '例如 team' });
+      addInput('title', '目标标题 *', { full: true, placeholder: '例如 提供受控的可交互本地工作台' });
+      addInput('outcome', '预期结果 outcome *', { full: true, placeholder: '明确可核验的产出状态' });
+      addInput('background', '背景说明（可选）', { full: true, placeholder: '为什么设立该目标' });
+      addInput('criteria', '必达成功标准 *（每行一条）', { kind: 'textarea', full: true, placeholder: '支持通过 UI 创建交接/决策/目标草案\n默认保持只读且写接口通过 Host/Origin/Token 校验' });
+      addInput('issues', '关联 Issues（可选，逗号分隔）', { placeholder: '例如 78, 79', mono: true });
+      addInput('adrs', '关联 ADRs（可选，逗号分隔）', { placeholder: '例如 ADR-0001, ADR-0005', mono: true });
+      addInput('constraints', '约束条件（可选，每行一条）', { kind: 'textarea', full: true, placeholder: '零运行时第三方依赖' });
+    } else if (spec.id === 'run-start') {
+      const goals = DATA.goals || [];
+      if (goals.length) {
+        addInput('goal_id', '所属 Goal *', {
+          kind: 'select',
+          options: goals.map(g => ({ value: g.id, label: g.id + ' · ' + g.title + ' [' + g.status + ']' })),
+        });
+      } else {
+        addInput('goal_id', '所属 Goal ID *', { placeholder: '需先创建 Goal', mono: true });
+      }
+      addInput('task', '任务 ID *', { placeholder: '例如 T-150 或 80', mono: true });
+      addInput('run_id', 'Run ID *', { placeholder: '例如 run-20261206-01', mono: true });
+      addInput('agent', 'Agent 名称 *', { placeholder: '例如 codex / human', mono: true });
+      addInput('model_provider', '模型提供方 *', { placeholder: '例如 openai / google / human', mono: true });
+      addInput('model_id', '模型 ID *', { placeholder: '例如 gpt-5 / gemini-2.5-pro / manual', mono: true });
+      addInput('role', '角色 role', { kind: 'select', options: ['executor', 'verifier'] });
+      addInput('status', '初始状态', { kind: 'select', options: ['running', 'queued', 'paused'] });
+      addInput('branch', '分支（可选）', { placeholder: '留空自动检测当前分支', mono: true });
+      addInput('base_sha', 'Base SHA（可选）', { placeholder: '留空自动读取当前 HEAD', mono: true });
+    } else if (spec.id === 'run-checkpoint' || spec.id === 'run-finish') {
+      const activeRuns = (DATA.runs || []).filter(r => ['running', 'queued', 'paused'].includes(r.status));
+      if (activeRuns.length) {
+        const pickerWrap = el('div', { class: 'wb-field full' });
+        pickerWrap.appendChild(el('label', { class: 'wb-label' },
+          el('span', null, '从当前活跃执行快速填入'),
+          el('span', { class: 'wb-help' }, activeRuns.length + ' 条活跃 Run')
+        ));
+        const picker = el('select', { class: 'wb-select' });
+        picker.appendChild(el('option', { value: '' }, '— 选择一条活跃执行自动填入 task / run_id —'));
+        activeRuns.forEach(r => {
+          const o = el('option', { value: r.task + '\u0000' + r.run_id }, r.run_id + ' · task ' + r.task + ' (' + r.status + ' · ' + r.agent + ')');
+          if (st.task === r.task && st.run_id === r.run_id) o.selected = true;
+          picker.appendChild(o);
+        });
+        picker.addEventListener('change', () => {
+          if (!picker.value) return;
+          const [t, r] = picker.value.split('\u0000');
+          st.task = t; st.run_id = r;
+          renderWorkbench();
+        });
+        pickerWrap.appendChild(picker);
+        grid.appendChild(pickerWrap);
+      }
+      addInput('task', '任务 ID *', { placeholder: '对应的 task ID', mono: true });
+      addInput('run_id', 'Run ID *', { placeholder: '对应的 run_id', mono: true });
+      if (spec.id === 'run-finish') {
+        addInput('status', '收尾状态 *', { kind: 'select', options: ['submitted', 'failed', 'cancelled'] });
+        addInput('head_sha', 'Head SHA（可选）', { placeholder: '留空自动读取当前 HEAD', mono: true });
+      } else {
+        addInput('note', '检查点备注（可选）', { full: true, placeholder: '本次阶段性进展或中断原因' });
+      }
+      addInput('completed', '已完成工作（每行一条）', { kind: 'textarea', full: true, placeholder: '已完成项' });
+      addInput('remaining', '剩余工作（每行一条）', { kind: 'textarea', full: true, placeholder: '待继续项' });
+      addInput('blockers', '阻塞项（可选，每行一条）', { kind: 'textarea', placeholder: '阻塞说明' });
+      addInput('evidence', '证据指针（可选，每行一条）', { kind: 'textarea', placeholder: '测试或日志路径' });
+      if (spec.id === 'run-finish') {
+        addInput('next_actions', '下一步建议（可选，每行一条）', { kind: 'textarea', placeholder: '供验证者或下一位接手人执行的步骤' });
+        addInput('open_questions', '未决问题（可选，每行一条）', { kind: 'textarea', placeholder: '待人工确认的疑问' });
+      }
+    } else if (spec.id === 'defect-update') {
+      const defects = (DATA.defects || []).filter(d => d.status !== 'verified');
+      if (defects.length) {
+        addInput('defect_id', '目标缺陷 *', {
+          kind: 'select',
+          options: defects.map(d => ({ value: d.defect_id, label: d.defect_id + ' [' + d.severity + ' · ' + d.status + '] ' + (d.summary || '').slice(0, 36) })),
+        });
+      } else {
+        addInput('defect_id', 'Defect ID *', { placeholder: '当前暂无未闭环缺陷，可手填 ID', mono: true });
+      }
+      addInput('status', '目标状态 *', {
+        kind: 'select',
+        options: [
+          { value: 'fixed', label: 'fixed（已修复，需提供存在的提交 SHA）' },
+          { value: 'wontfix', label: 'wontfix（不修复）' },
+          { value: 'closed', label: 'closed（关闭）' },
+          { value: 'open', label: 'open（重新打开）' },
+        ],
+        hint: 'verified 只能由独立通过验证关闭',
+      });
+      const headSha = (DATA.repo && DATA.repo.git_head) || '';
+      const fillBtn = headSha ? el('button', {
+        type: 'button', class: 'btn btn-sm', style: 'margin-top:4px;align-self:flex-start',
+        onclick: () => { st.fixed_in_sha = headSha; renderWorkbench(); },
+      }, '填入当前 HEAD (' + headSha.slice(0, 7) + ')') : null;
+      addInput('fixed_in_sha', '修复提交 SHA（标 fixed 时必填）', { full: true, mono: true, placeholder: '完整的 40 位 Git commit SHA', extra: fillBtn });
+      addInput('note', '变更说明（可选）', { kind: 'textarea', full: true, placeholder: '说明修复内容或状态变更原因' });
+    } else if (spec.id === 'init') {
+      addInput('install', 'Skill 安装位置', {
+        kind: 'select',
+        options: [
+          { value: 'both', label: 'both（同时安装到 .agents 与 .claude）' },
+          { value: 'agents', label: 'agents（仅 .agents/skills）' },
+          { value: 'claude', label: 'claude（仅 .claude/skills）' },
+          { value: 'none', label: 'none（不安装 Skill 副本）' },
+        ],
+      });
+      addInput('profile', '接入模式 profile', {
+        kind: 'select',
+        options: [
+          { value: 'full', label: 'full（新建标准文档目录与记忆结构）' },
+          { value: 'overlay', label: 'overlay（在已有文档仓库上轻量接入）' },
+        ],
+      });
+      addInput('docs_root', '规范文档根目录（可选）', { placeholder: '默认 docs；已有 doc/ 时须显式填 doc', mono: true });
+      addInput('entry_doc', '已有入口文档路径（仅 overlay）', { placeholder: '例如 docs/OVERVIEW.md', mono: true });
+    } else if (spec.id === 'sync-tooling') {
+      addInput('write', '同步写入开关', {
+        kind: 'checkbox', full: true,
+        checkLabel: '勾选以实际写入 .project-memory/tooling（不勾选则仅预览差异）',
+      });
+    } else if (spec.id === 'reconcile') {
+      grid.appendChild(el('div', { class: 'wb-field full' },
+        el('div', { class: 'wb-feedback info', style: 'margin-top:0' },
+          '一致性对账为纯只读核对：将交叉检查仓库内全部 Goal、Run、Verification、Defect 与规范文档审计结果，不修改任何文件。')
+      ));
+    }
+
+    const cliCopyBtn = el('button', { type: 'button', class: 'btn' }, '复制');
+    cliCopyBtn.addEventListener('click', () => {
+      const cmd = cliTextNode.textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(cmd).then(() => {
+          cliCopyBtn.textContent = '已复制';
+          setTimeout(() => { cliCopyBtn.textContent = '复制'; }, 1200);
+        }).catch(() => {});
+      }
+    });
+    const cliRow = el('div', { class: 'cmd-row', style: 'margin-top:14px;margin-bottom:0' },
+      el('div', null,
+        el('div', { style: 'font-size:11px;color:var(--muted);margin-bottom:3px' }, '等效 CLI 命令（实时同步）'),
+        cliTextNode
+      ),
+      cliCopyBtn
+    );
+
+    const btnRow = el('div', { class: 'wb-actions-row' });
+    if (WRITABLE_MODE) {
+      const execLabel = spec.id === 'reconcile' ? '运行一致性对账' : (spec.id === 'sync-tooling' ? (st.write ? '执行同步写入' : '预览工具差异') : '执行并刷新看板');
+      btnRow.appendChild(el('button', {
+        type: 'button', class: 'btn btn-primary', id: 'wb-submit-btn', disabled: wbBusy ? 'disabled' : null,
+        onclick: () => submitWorkbenchAction(spec.id, false),
+      }, wbBusy ? '执行中...' : execLabel));
+      if (spec.dryRun) {
+        btnRow.appendChild(el('button', {
+          type: 'button', class: 'btn', id: 'wb-dryrun-btn', disabled: wbBusy ? 'disabled' : null,
+          onclick: () => submitWorkbenchAction(spec.id, true),
+        }, '仅预览（Dry-run）'));
+      }
+      btnRow.appendChild(el('button', {
+        type: 'button', class: 'btn',
+        onclick: () => { wbFormValues[spec.id] = defaultActionState(spec.id); renderWorkbench(); },
+      }, '重置表单'));
+    } else {
+      const unlockCmd = 'project-memory dashboard --repo . --serve --writable';
+      btnRow.appendChild(el('button', { type: 'button', class: 'btn btn-primary', disabled: 'disabled' }, '直接执行（需 --serve --writable）'));
+      btnRow.appendChild(el('span', { style: 'font-size:12px;color:var(--muted)' }, '当前为只读模式，可复制上方等效命令，或用下列命令开启受控写入工作台：'));
+      btnRow.appendChild(el('code', { class: 'mono wb-code' }, unlockCmd));
+      btnRow.appendChild(copyButton(unlockCmd));
+    }
+
+    return el('div', { class: 'card' },
+      el('div', { class: 'card-head' },
+        el('div', null,
+          el('h2', null, spec.label + '（' + spec.tag + '）'),
+          el('div', { style: 'font-size:12px;color:var(--muted);margin-top:3px' }, spec.desc)
+        ),
+        statusBadge(spec.badge, WRITABLE_MODE ? 'ok' : 'info')
+      ),
+      grid,
+      cliRow,
+      btnRow
+    );
+  }
+
+  function renderWorkbench() {
+    const host = document.getElementById('panel-workbench');
+    if (!host) return;
+    host.textContent = '';
+
+    if (WRITABLE_MODE) {
+      host.appendChild(el('div', { class: 'wb-banner writable' },
+        el('div', null,
+          el('strong', null, '可交互本地工作台已启用（--serve --writable）'),
+          el('div', { style: 'font-size:12px;color:var(--muted);margin-top:2px' },
+            '本机回环监听 + Host/Origin 校验 + 内存随机 Session Token 已激活；所有操作复用核心校验与文件锁。')
+        ),
+        statusBadge('受控可写模式', 'ok')
+      ));
+    } else {
+      host.appendChild(el('div', { class: 'wb-banner readonly' },
+        el('div', null,
+          el('strong', null, '当前为只读模式（命令构建器）：'),
+          el('span', { style: 'font-size:12px;color:var(--muted)' }, '表单实时生成规范 CLI 命令；如需浏览器内直接落盘并实时刷新，请以 --serve --writable 启动。')
+        ),
+        copyButton('project-memory dashboard --repo . --serve --writable')
+      ));
+    }
+
+    const nav = el('aside', { class: 'wb-nav' });
+    let lastGroup = '';
+    for (const item of WB_CATALOG) {
+      if (item.group !== lastGroup) {
+        lastGroup = item.group;
+        nav.appendChild(el('div', { class: 'wb-group-title' }, item.group));
+      }
+      nav.appendChild(el('button', {
+        type: 'button',
+        class: 'wb-nav-item' + (selectedActionId === item.id ? ' active' : ''),
+        'data-action': item.id,
+        onclick: () => { selectedActionId = item.id; renderWorkbench(); },
+      }, el('span', null, item.label), el('span', { class: 'wb-nav-tag' }, item.tag)));
+    }
+
+    const spec = WB_CATALOG.find(x => x.id === selectedActionId) || WB_CATALOG[0];
+    const rightCol = el('div', null);
+    const outcomeEl = renderActionOutcome(wbLastResult);
+    if (outcomeEl) rightCol.appendChild(outcomeEl);
+    rightCol.appendChild(renderWorkbenchForm(spec));
+
+    if (wbHistory.length) {
+      const hRows = wbHistory.map(h => [
+        el('span', { class: 'mono nowrap' }, h.at),
+        el('span', { class: 'mono nowrap' }, h.action),
+        statusBadge(h.ok ? (h.dryRun ? '预览通过' : '已写入') : ('失败 ' + h.status), h.ok ? (h.dryRun ? 'warn' : 'ok') : 'danger'),
+        el('span', { class: 'mono' }, (h.payload && (h.payload.cli_equivalent || h.payload.message)) || '—'),
+      ]);
+      rightCol.appendChild(el('div', { class: 'card' },
+        el('div', { class: 'card-head' }, el('h2', null, '本次会话操作记录'), statusBadge(wbHistory.length + ' 条', 'info')),
+        makeTable(['时间', '动作', '结果', '等效命令 / 说明'], hRows, '尚无操作记录。')
+      ));
+    }
+
+    host.appendChild(el('div', { class: 'wb-layout' }, nav, rightCol));
+
+    const redlines = DATA.workbench_redlines || [];
+    if (redlines.length) {
+      host.appendChild(el('div', { class: 'card', style: 'margin-top:16px' },
+        el('div', { class: 'card-head' }, el('h2', null, '工作台安全与治理红线（永久保持）'), statusBadge('Fail-Closed', 'danger')),
+        el('div', { class: 'wb-redline-grid' }, ...redlines.map(r =>
+          el('div', { class: 'wb-redline-item' },
+            el('div', { style: 'font-size:12px;font-weight:700;margin-bottom:4px' }, r.title),
+            el('div', { style: 'font-size:12px;color:var(--muted)' }, r.detail)
+          )
+        ))
+      ));
+    }
   }
 
   function renderKpis() {
@@ -1271,7 +2334,29 @@ pre.code-block {
       ...starterItems
     );
 
+    const quickCard = el('div', { class: 'card' },
+      el('div', { class: 'card-head' },
+        el('h2', null, '常用工作台快捷入口'),
+        statusBadge(WRITABLE_MODE ? '点击即可表单操作' : '只读命令构建器', WRITABLE_MODE ? 'ok' : 'info')
+      ),
+      el('div', { class: 'wb-quickbar' },
+        el('button', { type: 'button', class: 'btn btn-primary', onclick: () => openWorkbench('handoff') }, '写任务交接（Handoff）'),
+        el('button', { type: 'button', class: 'btn', onclick: () => openWorkbench('decision') }, '记架构决策（ADR）'),
+        el('button', { type: 'button', class: 'btn', onclick: () => openWorkbench('new-doc') }, '新建规范/证据文档'),
+        el('button', { type: 'button', class: 'btn', onclick: () => openWorkbench('goal-create') }, '创建目标草案（Goal）'),
+        el('button', { type: 'button', class: 'btn', onclick: () => openWorkbench('run-start') }, '登记执行（Run Start）'),
+        el('button', { type: 'button', class: 'btn', onclick: () => openWorkbench('reconcile') }, '一致性对账（Reconcile）')
+      )
+    );
+
+    if (DATA.repo && DATA.repo.initialized === false) {
+      host.appendChild(el('div', { class: 'wb-banner readonly' },
+        el('div', null, el('strong', null, '当前仓库尚未初始化 .project-memory/config.json'), ' · 可在工作台通过非破坏初始化向导一键建立项目记忆结构。'),
+        el('button', { type: 'button', class: 'btn btn-primary', onclick: () => openWorkbench('init') }, '前往初始化向导（init）')
+      ));
+    }
     host.appendChild(renderTelemetryStrip());
+    host.appendChild(quickCard);
     host.appendChild(el('div', { class: 'grid-2' }, entryCard, actionsCard));
     host.appendChild(starterCard);
   }
@@ -1291,23 +2376,45 @@ pre.code-block {
       el('span', { class: 'mono nowrap' }, g.updated_at ? g.updated_at.slice(0, 10) : '—'),
     ]);
 
-    const runRows = runs.map(r => [
-      el('span', { class: 'mono' }, r.run_id),
-      el('span', { class: 'mono' }, r.goal_id || '-'),
-      r.task || '-',
-      statusBadge(r.role, r.role === 'verifier' ? 'ok' : 'info'),
-      statusBadge(r.status, checkLevel(r.status)),
-      (r.agent || '-') + (r.model_id ? (' / ' + r.model_id) : ''),
-      el('span', { class: 'mono' }, r.head_sha ? r.head_sha.slice(0, 8) : '-'),
-    ]);
+    const runRows = runs.map(r => {
+      const isActive = ['running', 'queued', 'paused'].includes(r.status);
+      const actCell = isActive
+        ? el('span', { class: 'inline-actions' },
+            el('button', { type: 'button', class: 'btn btn-sm', onclick: () => openWorkbench('run-checkpoint', { task: r.task, run_id: r.run_id }) }, '检查点'),
+            el('button', { type: 'button', class: 'btn btn-sm', onclick: () => openWorkbench('run-finish', { task: r.task, run_id: r.run_id }) }, '收尾')
+          )
+        : '—';
+      return [
+        el('span', { class: 'mono' }, r.run_id),
+        el('span', { class: 'mono' }, r.goal_id || '-'),
+        r.task || '-',
+        statusBadge(r.role, r.role === 'verifier' ? 'ok' : 'info'),
+        statusBadge(r.status, checkLevel(r.status)),
+        (r.agent || '-') + (r.model_id ? (' / ' + r.model_id) : ''),
+        el('span', { class: 'mono' }, r.head_sha ? r.head_sha.slice(0, 8) : '-'),
+        actCell,
+      ];
+    });
 
     host.appendChild(el('div', { class: 'card' },
-      el('div', { class: 'card-head' }, el('h2', null, '目标清单（Goals）'), statusBadge(goals.length + ' 项', 'info')),
-      makeTable(['Goal ID', '标题与结果', '状态', '负责人', '成功标准', '更新时间'], goalRows, '当前仓库暂无 Goal 记录；可用 project-memory goal create 创建。')
+      el('div', { class: 'card-head' },
+        el('h2', null, '目标清单（Goals）'),
+        el('div', { class: 'meta-row' },
+          statusBadge(goals.length + ' 项', 'info'),
+          el('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: () => openWorkbench('goal-create') }, '+ 新建目标草案')
+        )
+      ),
+      makeTable(['Goal ID', '标题与结果', '状态', '负责人', '成功标准', '更新时间'], goalRows, '当前仓库暂无 Goal 记录；可点击右上角「新建目标草案」创建。')
     ));
     host.appendChild(el('div', { class: 'card' },
-      el('div', { class: 'card-head' }, el('h2', null, '最近执行时间线（Agent Runs）'), statusBadge(runs.length + ' 条', 'info')),
-      makeTable(['Run ID', 'Goal', '任务', '角色', '状态', 'Agent / 模型', 'SHA'], runRows, '当前仓库暂无 Agent Run 记录；可用 project-memory run start 登记执行。')
+      el('div', { class: 'card-head' },
+        el('h2', null, '最近执行时间线（Agent Runs）'),
+        el('div', { class: 'meta-row' },
+          statusBadge(runs.length + ' 条', 'info'),
+          el('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: () => openWorkbench('run-start') }, '+ 登记执行')
+        )
+      ),
+      makeTable(['Run ID', 'Goal', '任务', '角色', '状态', 'Agent / 模型', 'SHA', '操作'], runRows, '当前仓库暂无 Agent Run 记录；可点击右上角「登记执行」创建。')
     ));
   }
 
@@ -1363,6 +2470,9 @@ pre.code-block {
       d.summary || '-',
       el('span', { class: 'mono' }, (d.file || '-') + (d.line ? (':' + d.line) : '')),
       el('span', { class: 'mono' }, d.fixed_in_sha ? d.fixed_in_sha.slice(0, 8) : '-'),
+      d.status !== 'verified'
+        ? el('button', { type: 'button', class: 'btn btn-sm', onclick: () => openWorkbench('defect-update', { defect_id: d.defect_id }) }, '更新状态')
+        : '—',
     ]);
 
     const timingCard = el('div', { class: 'card' },
@@ -1383,7 +2493,7 @@ pre.code-block {
       ),
       el('div', { class: 'card' },
         el('div', { class: 'card-head' }, el('h2', null, '缺陷跟踪（Defects）'), statusBadge(defects.length + ' 条', 'info')),
-        makeTable(['ID', '级别', '状态', '摘要', '位置', '修复 SHA'], dRows, '暂无缺陷记录。')
+        makeTable(['ID', '级别', '状态', '摘要', '位置', '修复 SHA', '操作'], dRows, '暂无缺陷记录。')
       )
     ));
   }
@@ -1481,7 +2591,14 @@ pre.code-block {
     const detailBox = el('div', { class: 'card', style: 'margin-bottom:0' });
     const svgBox = renderGraphSvg(graph, detailBox);
     const graphCard = el('div', { class: 'card' },
-      el('div', { class: 'card-head' }, el('h2', null, '知识关系图（点击节点查看详情与证据边）'), typeFilterBar),
+      el('div', { class: 'card-head' },
+        el('h2', null, '知识关系图（点击节点查看详情与证据边）'),
+        el('div', { class: 'meta-row' },
+          typeFilterBar,
+          el('button', { type: 'button', class: 'btn btn-sm btn-primary', onclick: () => openWorkbench('decision') }, '+ 记决策 (ADR)'),
+          el('button', { type: 'button', class: 'btn btn-sm', onclick: () => openWorkbench('new-doc') }, '+ 新建文档')
+        )
+      ),
       el('div', { class: 'graph-wrap' }, svgBox, detailBox)
     );
 
@@ -1524,7 +2641,15 @@ pre.code-block {
     ]);
 
     host.appendChild(el('div', { class: 'card' },
-      el('div', { class: 'card-head' }, el('h2', null, '环境与团队接入自检（doctor）'), statusBadge(doc.status || 'unknown', checkLevel(doc.status))),
+      el('div', { class: 'card-head' },
+        el('h2', null, '环境与团队接入自检（doctor）'),
+        el('div', { class: 'meta-row' },
+          statusBadge(doc.status || 'unknown', checkLevel(doc.status)),
+          el('button', { type: 'button', class: 'btn btn-sm', onclick: () => openWorkbench('init') }, '初始化 / 补装 Skill'),
+          el('button', { type: 'button', class: 'btn btn-sm', onclick: () => openWorkbench('sync-tooling') }, '同步工具副本'),
+          el('button', { type: 'button', class: 'btn btn-sm', onclick: () => openWorkbench('reconcile') }, '运行一致性对账')
+        )
+      ),
       makeTable(['检查项', '结果', '说明', '建议恢复命令'], checkRows, '无自检数据。')
     ));
     host.appendChild(el('div', { class: 'card' },
@@ -1606,6 +2731,7 @@ pre.code-block {
     renderHeader();
     renderKpis();
     renderOverview();
+    renderWorkbench();
     renderGoals();
     renderVerification();
     renderKnowledge();
@@ -1614,10 +2740,13 @@ pre.code-block {
 
   document.querySelectorAll('.tab').forEach(btn => {
     btn.addEventListener('click', () => {
-      activeTab = btn.getAttribute('data-tab');
-      document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === btn));
-      document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + activeTab));
+      switchTab(btn.getAttribute('data-tab'));
     });
+  });
+
+  document.getElementById('quick-workbench-btn').addEventListener('click', () => {
+    switchTab('workbench');
+    renderWorkbench();
   });
 
   document.getElementById('search-btn').addEventListener('click', runSearch);

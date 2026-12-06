@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -14,7 +15,9 @@ from pathlib import Path
 from project_memory import cli
 from project_memory.bootstrap import init
 from project_memory.common import PMError
-from project_memory.coordination import create_goal, start_run
+from project_memory.coordination import create_goal, defect_list, iter_runs, load_goal, start_run, verify_run
+from project_memory.execution import run_command
+from project_memory.workbench import SUPPORTED_ACTIONS, WORKBENCH_REDLINES, execute_workbench_action
 from project_memory.dashboard import (
     CSP_HEADER,
     create_dashboard_server,
@@ -213,6 +216,11 @@ class DashboardAndSearchTest(unittest.TestCase):
         self.assertEqual((code, stdout), (1, ''))
         self.assertEqual(json.loads(stderr)['code'], 'INVALID_ARGUMENTS')
 
+        code, stdout, stderr = self.invoke('--json-errors', 'dashboard', '--repo', str(self.repo),
+                                           '--writable')
+        self.assertEqual((code, stdout), (1, ''))
+        self.assertEqual(json.loads(stderr)['code'], 'INVALID_ARGUMENTS')
+
         code, stdout, stderr = self.invoke('guide', '--repo', str(self.repo), '--tier', 'starter',
                                            '--format', 'json')
         self.assertEqual((code, stderr), (0, ''))
@@ -228,6 +236,213 @@ class DashboardAndSearchTest(unittest.TestCase):
         self.assertIn('5 分钟轻量日常', help_text)
         self.assertIn('dashboard', help_text)
         self.assertIn('guide', help_text)
+        self.assertIn('--writable', cli.parser()._subparsers._group_actions[0].choices['dashboard'].format_help())
+
+    def test_workbench_writable_server_guards_and_actions_e2e(self):
+        self.assertEqual(len(WORKBENCH_REDLINES), 4)
+        self.assertIn('handoff', SUPPORTED_ACTIONS)
+
+        # Standalone / read-only HTML must never contain a write token.
+        ro_html = dashboard_html(dashboard_data(self.repo), live=True, writable=False, write_token='secret')
+        self.assertIn('WRITABLE_MODE = false', ro_html)
+        self.assertNotIn('secret', ro_html)
+
+        server = create_dashboard_server(self.repo, host='127.0.0.1', port=0, writable=True)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = dashboard_url(server, '127.0.0.1').rstrip('/')
+            port = server.server_address[1]
+            token = server.write_token
+            self.assertTrue(token and len(token) >= 32)
+
+            with urllib.request.urlopen(f'{base}/api/health') as resp:
+                health = json.loads(resp.read().decode('utf-8'))
+                self.assertTrue(health['ok'])
+                self.assertFalse(health['read_only'])
+                self.assertTrue(health['writable'])
+
+            with urllib.request.urlopen(f'{base}/') as resp:
+                html = resp.read().decode('utf-8')
+                self.assertIn('WRITABLE_MODE = true', html)
+                self.assertIn(token, html)
+                self.assertIn('tab-btn-workbench', html)
+
+            def post_action(action, payload, *, headers=None, method='POST', raw_body=None):
+                data = raw_body if raw_body is not None else json.dumps(payload).encode('utf-8')
+                hdrs = {
+                    'Content-Type': 'application/json',
+                    'Origin': base,
+                    'Sec-Fetch-Site': 'same-origin',
+                    'X-PM-Write-Token': token,
+                }
+                if headers is not None:
+                    hdrs = headers
+                req = urllib.request.Request(f'{base}/api/actions/{action}', method=method, data=data, headers=hdrs)
+                with urllib.request.urlopen(req) as resp:
+                    return resp.status, json.loads(resp.read().decode('utf-8'))
+
+            # Security negative tests: missing/wrong token, bad Host, foreign Origin, null Origin,
+            # Sec-Fetch-Site: cross-site, non-JSON content-type, unsupported PUT, oversized body.
+            bad_cases = [
+                ('missing_token', {'Content-Type': 'application/json', 'Origin': base}, 'POST', None, 403, 'INVALID_WRITE_TOKEN'),
+                ('wrong_token', {'Content-Type': 'application/json', 'Origin': base, 'X-PM-Write-Token': 'wrong'}, 'POST', None, 403, 'INVALID_WRITE_TOKEN'),
+                ('bad_host', {'Host': 'evil.example:8765', 'Content-Type': 'application/json', 'X-PM-Write-Token': token}, 'POST', None, 403, 'FORBIDDEN_HOST'),
+                ('wrong_port_host', {'Host': f'127.0.0.1:{port + 1}', 'Content-Type': 'application/json', 'X-PM-Write-Token': token}, 'POST', None, 403, 'FORBIDDEN_HOST'),
+                ('foreign_origin', {'Content-Type': 'application/json', 'Origin': 'http://evil.example', 'X-PM-Write-Token': token}, 'POST', None, 403, 'FORBIDDEN_ORIGIN'),
+                ('null_origin', {'Content-Type': 'application/json', 'Origin': 'null', 'X-PM-Write-Token': token}, 'POST', None, 403, 'FORBIDDEN_ORIGIN'),
+                ('cross_site', {'Content-Type': 'application/json', 'Origin': base, 'Sec-Fetch-Site': 'cross-site', 'X-PM-Write-Token': token}, 'POST', None, 403, 'FORBIDDEN_ORIGIN'),
+                ('bad_ctype', {'Content-Type': 'text/plain', 'Origin': base, 'X-PM-Write-Token': token}, 'POST', b'{}', 415, 'UNSUPPORTED_MEDIA_TYPE'),
+                ('put_method', {'Content-Type': 'application/json', 'Origin': base, 'X-PM-Write-Token': token}, 'PUT', b'{}', 405, 'METHOD_NOT_ALLOWED'),
+                ('oversized', {'Content-Type': 'application/json', 'Origin': base, 'X-PM-Write-Token': token}, 'POST', b'{' + b' ' * 70000 + b'}', 413, 'PAYLOAD_TOO_LARGE'),
+            ]
+            for name, hdrs, meth, raw, exp_status, exp_code in bad_cases:
+                with self.subTest(guard=name):
+                    with self.assertRaises(urllib.error.HTTPError) as err:
+                        post_action('handoff', {}, headers=hdrs, method=meth, raw_body=raw)
+                    self.assertEqual(err.exception.code, exp_status)
+                    err_obj = json.loads(err.exception.read().decode('utf-8'))
+                    self.assertEqual(err_obj['code'], exp_code)
+
+            # Governance redlines must always fail closed (HTTP 403).
+            for blocked_action, blocked_payload in [
+                ('approval', {}),
+                ('goal-transition', {}),
+                ('verify', {}),
+                ('test-run', {}),
+                ('goal-create', {'id': 'G-BAD', 'title': 't', 'outcome': 'o', 'owner': 'me', 'criteria': ['C1'], 'status': 'active'}),
+                ('defect-update', {'defect_id': 'D-1', 'status': 'verified'}),
+            ]:
+                with self.subTest(blocked=blocked_action):
+                    with self.assertRaises(urllib.error.HTTPError) as err:
+                        post_action(blocked_action, blocked_payload)
+                    self.assertEqual(err.exception.code, 403)
+                    self.assertEqual(json.loads(err.exception.read().decode('utf-8'))['code'], 'WORKBENCH_GOVERNANCE_BLOCKED')
+
+            # End-to-end interactive workflow through HTTP workbench actions:
+            st, r_init = post_action('init', {'install': 'none', 'profile': 'full'})
+            self.assertEqual((st, r_init['ok']), (200, True))
+            self.assertTrue((self.repo / '.project-memory/config.json').is_file())
+
+            st, r_adr = post_action('decision', {
+                'title': 'Use Loopback Workbench Token',
+                'topic': 'security',
+                'issue': 80,
+                'owner': 'team',
+                'rationale': 'Protect local writes against CSRF.',
+            })
+            self.assertEqual((st, r_adr['result']['status']), (200, 'proposed'))
+            self.assertTrue((self.repo / r_adr['result']['path']).is_file())
+
+            st, r_doc = post_action('new-doc', {
+                'id': 'DOC-WB-001',
+                'title': '工作台使用说明',
+                'kind': 'canonical',
+                'status': 'draft',
+                'owner': 'team',
+                'path': 'docs/workbench-guide.md',
+            })
+            self.assertEqual((st, r_doc['result']['status']), (200, 'draft'))
+            self.assertTrue((self.repo / 'docs/workbench-guide.md').is_file())
+
+            st, r_goal_dry = post_action('goal-create', {
+                'id': 'G-WB-1',
+                'title': '工作台交付',
+                'outcome': '支持本地表单交互',
+                'owner': 'team',
+                'criteria': '支持 handoff 与 goal create',
+                'dry_run': True,
+            })
+            self.assertEqual((st, r_goal_dry['dry_run']), (200, True))
+            self.assertFalse((self.repo / '.project-memory/goals/G-WB-1.json').exists())
+
+            st, r_goal = post_action('goal-create', {
+                'id': 'G-WB-1',
+                'title': '工作台交付',
+                'outcome': '支持本地表单交互',
+                'owner': 'team',
+                'criteria': '支持 handoff 与 goal create',
+                'dry_run': False,
+            })
+            self.assertEqual((st, r_goal['result']['goal']['status']), (200, 'proposed'))
+            self.assertEqual(load_goal(self.repo, 'G-WB-1')['status'], 'proposed')
+
+            st, r_ho = post_action('handoff', {
+                'task': 'T-WB-1',
+                'agent': 'human-workbench',
+                'run_id': 'run-ho-1',
+                'completed': '填写交接表单',
+                'remaining': '独立验证',
+            })
+            self.assertEqual((st, r_ho['result']['status']), (200, 'reported_unverified'))
+            self.assertIn('project-memory handoff --repo .', r_ho['cli_equivalent'])
+
+            st, r_run = post_action('run-start', {
+                'goal_id': 'G-WB-1',
+                'task': 'T-WB-1',
+                'run_id': 'run-exec-1',
+                'agent': 'codex',
+                'model_provider': 'openai',
+                'model_id': 'gpt-5',
+            })
+            self.assertEqual((st, r_run['result']['run']['status']), (200, 'running'))
+
+            st, r_cp = post_action('run-checkpoint', {
+                'task': 'T-WB-1',
+                'run_id': 'run-exec-1',
+                'completed': '步骤 1 完成',
+                'remaining': '步骤 2 待收尾',
+                'note': 'checkpoint via UI',
+            })
+            self.assertEqual((st, r_cp['result']['created']), (200, True))
+
+            st, r_fin = post_action('run-finish', {
+                'task': 'T-WB-1',
+                'run_id': 'run-exec-1',
+                'completed': '全部表单验证完成',
+                'remaining': '等待独立核验',
+                'status': 'submitted',
+            })
+            self.assertEqual((st, r_fin['result']['run']['status']), (200, 'submitted'))
+
+            st, r_sync = post_action('sync-tooling', {'write': False})
+            self.assertEqual((st, r_sync['dry_run']), (200, True))
+
+            st, r_rec = post_action('reconcile', {})
+            self.assertEqual((st, r_rec['result']['kind']), (200, 'knowledge_reconciliation'))
+
+            head = subprocess.run(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+            start_run(self.repo, 'G-WB-1', 'T-WB-1', 'run-ver-1', 'verifier', 'anthropic', 'claude', base_sha=head, role='verifier')
+            receipt = run_command(self.repo, [sys.executable, '-c', 'import sys; sys.exit(1)'], head, executed_by='verifier')
+            v_fail = verify_run(
+                self.repo, 'run-exec-1', 'run-ver-1', 'smoke', 'fail', 'locally_observed',
+                test_receipt=receipt['path'],
+                findings=[{'severity': 'medium', 'file': 'README.md', 'line': 1, 'summary': 'need note', 'repro': 'open'}],
+            )
+            defect_id = v_fail['defects'][0]['defect_id']
+            st, r_def = post_action('defect-update', {
+                'defect_id': defect_id,
+                'status': 'fixed',
+                'fixed_in_sha': head,
+                'note': 'fixed via workbench',
+            })
+            self.assertEqual((st, r_def['result']['defect']['status']), (200, 'fixed'))
+            self.assertEqual(defect_list(self.repo)['defects'][0]['status'], 'fixed')
+
+            with urllib.request.urlopen(f'{base}/api/dashboard') as resp:
+                live_data = json.loads(resp.read().decode('utf-8'))
+                self.assertEqual(len(live_data['goals']), 1)
+                self.assertEqual(len(live_data['runs']), 2)
+                self.assertEqual(live_data['defects'][0]['status'], 'fixed')
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+        with self.assertRaises(PMError) as unk:
+            execute_workbench_action(self.repo, 'nonexistent', {})
+        self.assertEqual(unk.exception.code, 'UNKNOWN_ACTION')
 
 
 if __name__ == '__main__':
