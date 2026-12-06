@@ -2,7 +2,9 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；版本号从 1.0.0 起表示本试点的首个发布门槛。历史以 Git 提交为准。
 
-## [1.3.1] — 2026-12-05
+## [1.3.1] — 2026-12-05（2026-12-06 已发布：Tag `v1.3.1`、GitHub Release 与 6 枚公开制品）
+
+本版于 2026-12-05（UTC）通过 PR #76（head `beeacf7b4b4586e698e064eb59bf5177bd4eaad0`，merge `e3c77441f273bab07ae9539a469f54820d9f49ce`，审批 `APR-d9b3e79bc959`，`approval-gate` run `47541243792`）在 hosted 双平台 CI 矩阵、跨平台打包与审计全绿后并入 `dev/v1.0`；annotated tag `v1.3.1`（对象 `b94f40329139633494cb88e2900a763db8b18bfb`）指向 `e3c77441f273bab07ae9539a469f54820d9f49ce`，触发 release run `47541575702`，GitHub Release id `470797655`（`Latest`）于 `2026-12-06T01:21:15Z` 公开并挂 6 枚资产及 SLSA provenance（attestation `76862958`）；制品哈希、来源证明复核与无凭据匿名下载/端到端实测逐条记在 `docs/CURRENT_STATE.md`。
 
 ### 新增
 
