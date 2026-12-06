@@ -117,7 +117,9 @@ Windows 上 `python3` 可能是 Microsoft Store 的别名桩（exit 49），请�
 
 **2026-12-05 增量**：`v1.3.0` 已正式发布（Tag、Release `470364173` 与 6 枚公开制品及 SLSA 来源证明），取代 `v1.2.1` 成为当前发布基线；完整发布事实见 [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md)。同日实测发现 GitHub 公开仓库现已默认限制 `pull_request_target` 触发器（直接 `Startup failure`），需在仓库 **Actions → Policies** 添加最小范围策略（本仓 Policy `#23924`：仅放行 `.github/workflows/approval-gate.yml`、限 Write/Maintain/Admin 角色与 `pull_request_target` 事件）后，`approval` 必需门禁才能正常运行；必需检查五个、`strict=true`、`enforce_admins=true` 不变。
 
-## 代码实测能力与适用边界（v1.3.0）
+**2026-12-06 增量**：`v1.3.1` 已正式发布（Tag、Release `470797655`、`Latest` 与 6 枚公开制品及 SLSA 来源证明 `76862958`），取代 `v1.3.0` 成为当前发布基线；本版补齐 MIT `LICENSE` 与双平台 `packaging` 许可证校验、增强 `init` 团队协作模板与 `doctor` 自检/只读 MCP 引导，完整逐条事实见 [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md)。必需检查五个、`strict=true`、`enforce_admins=true` 不变。
+
+## 代码实测能力与适用边界（v1.3.1）
 
 下面能力与边界均按 `project_memory/cli.py`（共 25 个主命令）、`execution.py`、`experience.py`、`mcp_server.py` 与 `completion.py` 当前实现及 2026-12-05 实测结果确定：
 
