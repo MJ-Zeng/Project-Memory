@@ -8,11 +8,13 @@ verified).
 """
 from __future__ import annotations
 
+import re
 import shlex
+import subprocess
 from pathlib import Path
 
 from .bootstrap import init, sync_tooling
-from .common import PMError, utc_now
+from .common import PMError, git_sha_optional, utc_now
 from .coordination import (
     checkpoint_run,
     create_goal,
@@ -69,6 +71,120 @@ WORKBENCH_REDLINES: tuple[dict[str, str], ...] = (
         'detail': '未传 --writable 时所有写请求返回 HTTP 405；启用后仅允许本机回环 Host/Origin 并校验内存随机 X-PM-Write-Token。',
     },
 )
+
+AI_COLLAB_PROMPTS: tuple[dict[str, str], ...] = (
+    {
+        'id': 'start',
+        'title': '开工前：让 AI 自动接手上下文',
+        'prompt': '请先运行 project-memory status --repo . 并阅读入口文档和最近交接记录，先总结当前状态、阻塞项和我将要修改的模块边界，再开始写代码。',
+    },
+    {
+        'id': 'handoff',
+        'title': '干完活：让 AI 自动写交接与文档体检',
+        'prompt': '请结合当前 git status 与本次改动，运行 project-memory handoff 写一份结构化交接记录，并运行 project-memory audit --repo . --scope current --fail-on high 检查文档是否漂移。',
+    },
+    {
+        'id': 'decision',
+        'title': '定方案：让 AI 起草架构决策（ADR）',
+        'prompt': '刚才讨论的设计方案请用 project-memory decision 起草一份 proposed 状态的 ADR 文档，写明备选方案与取舍理由，留待我审查。',
+    },
+)
+
+
+def _git_output(repo: Path, args: list[str]) -> str | None:
+    try:
+        proc = subprocess.run(
+            ['git', '-C', str(repo), '-c', 'core.quotepath=false', *args],
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def _suggest_task_from_branch(branch: str | None) -> str:
+    if not branch:
+        return 'daily-work'
+    lower = branch.strip().lower()
+    if lower in ('main', 'master', 'dev', 'develop', 'dev/v1.0', 'head'):
+        return 'daily-work'
+    num = re.search(r'(?:^|[/_#-])(\d{1,6})(?:$|[/_-])', branch)
+    if num:
+        return num.group(1)
+    slug = re.sub(r'[^A-Za-z0-9._-]+', '-', branch.strip()).strip('.-')[:32]
+    return slug or 'daily-work'
+
+
+def workbench_suggestions(repo: Path) -> dict:
+    """Derive zero-API-key draft prefills from local Git status and recent commits (read-only)."""
+    repo = repo.expanduser().resolve()
+    head_sha = git_sha_optional(repo)
+    raw_branch = _git_output(repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    branch = raw_branch.strip() if raw_branch and raw_branch.strip() not in ('', 'HEAD') else None
+
+    recent_commits: list[dict[str, str]] = []
+    if head_sha:
+        log_out = _git_output(repo, ['log', '-n', '5', '--pretty=format:%h%x09%s'])
+        if log_out:
+            for line in log_out.splitlines():
+                if '\t' not in line:
+                    continue
+                short_sha, subject = line.split('\t', 1)
+                if subject.strip():
+                    recent_commits.append({'sha': short_sha.strip(), 'subject': subject.strip()[:120]})
+
+    changed_files: list[str] = []
+    status_out = _git_output(repo, ['status', '--porcelain'])
+    if status_out:
+        for line in status_out.splitlines():
+            if len(line) < 4:
+                continue
+            path_part = line[3:].strip()
+            if ' -> ' in path_part:
+                path_part = path_part.split(' -> ', 1)[1].strip()
+            path_part = path_part.strip('"')
+            if not path_part or path_part.startswith('.project-memory/'):
+                continue
+            if path_part not in changed_files:
+                changed_files.append(path_part)
+            if len(changed_files) >= 15:
+                break
+
+    completed: list[str] = []
+    if changed_files:
+        preview = '、'.join(changed_files[:4]) + (' 等' if len(changed_files) > 4 else '')
+        completed.append(f'本地已修改 {len(changed_files)} 个文件：{preview}')
+    for c in recent_commits[:2]:
+        completed.append(f'最近提交 {c["sha"]}：{c["subject"]}')
+    if not completed:
+        completed.append('完成当前阶段开发与自查（请替换为实际进展）')
+
+    remaining: list[str] = []
+    if changed_files:
+        remaining.append('复核未提交改动、运行相关测试并确认文档同步')
+    else:
+        remaining.append('确认下一步待办并验证关键功能')
+
+    return {
+        'schema_version': WORKBENCH_SCHEMA,
+        'kind': 'workbench_suggestions',
+        'source': 'local_git' if (head_sha or branch or changed_files) else 'workspace_default',
+        'branch': branch,
+        'head_sha': head_sha,
+        'recent_commits': recent_commits,
+        'changed_files': changed_files,
+        'suggested_task': _suggest_task_from_branch(branch),
+        'suggested_handoff': {
+            'task': _suggest_task_from_branch(branch),
+            'completed': completed,
+            'remaining': remaining,
+            'evidence': changed_files[:5],
+        },
+        'ai_prompts': [dict(item) for item in AI_COLLAB_PROMPTS],
+        'caveat': '草稿由本地 Git 状态与最近提交自动推导，不调用外部模型或 API Key；落盘前请由人核对内容。',
+    }
 
 
 def _req_str(payload: dict, key: str, label: str) -> str:

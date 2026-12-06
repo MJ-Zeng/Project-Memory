@@ -2,7 +2,24 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；版本号从 1.0.0 起表示本试点的首个发布门槛。历史以 Git 提交为准。
 
-## [1.5.0] — 2026-12-06
+## [1.6.0] — 2026-12-06
+
+### 新增与体验升级
+
+- **3 分钟零门槛新手上手体验（无需个人 API Key）**：
+  - 新增只读本地 Git 上下文推导 `workbench_suggestions()`（`project_memory/workbench.py`）与实时端点 `GET /api/workbench/suggestions`：自动读取当前分支名（提取任务 ID 或回退 `daily-work`）、未提交修改文件和最近提交，拼装可直接落盘的交接草稿并提供 3 条可一键复制的中文 AI 协作提示词（开工前接续 / 干完活留痕 / 定方案起草 ADR）；在无 Git 目录中安全降级为 `workspace_default`，全程不联网、不调用外部模型或 API Key。
+  - **看板与工作台大幅减负（`project_memory/dashboard.py`）**：
+    - 「总览与行动」页顶部新增可折叠「🚀 3 分钟快速上手」3 步引导卡片（状态持久保存在 `localStorage`），内置一键复制 AI 提示词与一键跳至交接/决策/团队接入按钮。
+    - 「工作台操作」页默认启用**新手极简模式**（只露出高频 4 项：交接、记决策、一致对账、新建文档；未初始化时自动带初始化），随时可一键切换「完整专家模式（全部 11 项）」，点击其他页面的专家快捷入口会自动展开专家模式。
+    - 表单顶部只保留白话核心必填项，次要元数据（默认任务 ID、负责人、编号、Run ID 等）自动预填并折叠进 `<details class="wb-advanced">`；新增「✨ 从当前 Git 改动一键预填草稿」按钮，2 次点击即可完成日常交接。
+    - 引入中文白话状态微文案映射（`FRIENDLY_STATUS_MAP` / `friendlyStatus`），列表与卡片状态徽标优先显示可读中文并把原始英文状态码保留在悬停 `title` 中供专业排查。
+- **README 首页瘦身重排（零信息丢失）**：
+  - 将 `README.md` 首屏重构为「一句话定位 → 3 分钟安装包+可视化工作台+3 句 AI 提示词 → 3 阶段渐进使用路径 → 老仓库 `overlay` 接入 → 能力边界与文档导航」；将 27 个主命令完整速查、高规范独立验证、密码学签名审批与分支保护历史快照有序收纳入 4 组 `<details>` 按需展开区块，保留全部既有测试锚点与文档链接。
+- **文档与测试同步**：更新 `project_memory/experience.py`（`guide`  starter 推荐工作台）、`tests/test_dashboard_and_search.py`（覆盖本地 Git/非 Git 建议推导、只读/可写服务端 `/api/workbench/suggestions` 与新手界面标记）、`docs/CURRENT_STATE.md`、`docs/OPERATIONS.zh-CN.md` 与 Skill 文档/镜像。
+
+## [1.5.0] — 2026-12-06（2026-12-06 已发布：Tag `v1.5.0`、GitHub Release 与 6 枚公开制品）
+
+本版于 2026-12-06 通过 PR #79（head `821a8e6e63763f2e3ca563f952d9a431130b7d85`，merge `acdb60c7a158c84adcbf49b464b8849c4f1f0043`，树 `145a73c46b57c8896f6981d1e87e51b5c7095f54`，审批 `APR-6560d5334157`，`approval-gate` run `47611476147`）在 hosted 6/6 检查全绿后并入 `dev/v1.0`；annotated tag `v1.5.0`（对象 `2f9e3c0c52fc0396faf95163f7902c1498a917fe`）指向 `acdb60c7a158c84adcbf49b464b8849c4f1f0043`，触发 `release #8`（run `47611774557`），GitHub Release id `471008305` 公开并挂 6 枚资产及 SLSA provenance（attestation `77007268`）；制品哈希、来源证明复核与匿名下载端到端实测见 `docs/CURRENT_STATE.md`。
 
 ### 新增
 
