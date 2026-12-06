@@ -1,0 +1,25 @@
+{
+  "approval_id": "APR-55ea365287a4",
+  "approver": "2427474674@qq.com",
+  "at": "2026-12-06T01:48:30+00:00",
+  "authority": {
+    "algorithm": "rsa-sha256",
+    "anchor_id": "ANCHOR-PROD-20261108",
+    "issuer": "2427474674@qq.com",
+    "signature_b64": "ZO2M/PiSdUliPKUoXpVWfRzXyoOzWDM168SC0k/hV6xI4nPl6099zAP4WHJ5I13mBhqBGLiRtqp06+NJktdeZ68YMfsVMpLlconqQ9jj4IMmv6/E6rAdizMEK2OSVdmpduwP6mynN/bHc+WK5ImV5XqSqJ6sIhY35IqVvjL3PJ0aIccVkELDiHBeCotMz+7s+HrDKSHvJUkWhkBqzKOEEgCx6N8D2SzGJ9dWXtFRZGb1s6GBOGG3wvNcOo86JOC3ficTgm6Oaso3WG039bFh6na9UYmTv0jdJdxr4E20lvY0icFQpwkEye4OWxpdshDv4AeVEATmGlmVdlmKcQIm8A==",
+    "signed_payload_sha256": "fedc5364bb90d11460a7c8f4b4f10130566bf5856901ec21038810167cf78855",
+    "status": "signed"
+  },
+  "commit_sha": "796962d50018a2125c056efe1026ca92e36ecace",
+  "decision": "approve",
+  "kind": "approval_event",
+  "repository": {
+    "id": "6d372b4c9fc56b2a479d8671044a834e285caedb14aaf49d030beaa33dc9e8f6",
+    "remote": "github.com/MJ-Zeng/Project-Memory"
+  },
+  "schema_version": "1.0",
+  "scope": {
+    "kind": "commit"
+  },
+  "statement": "所有者于 2026-12-06 会话明确指示继续推进 v1.3.1 发布后文档基线对齐，且此前已授权按路径 A 与代理签名推进。Agent 据此在 PR #77 的 tests（双平台 Default/OpenSSL）、packaging（双平台）与 knowledge 审计全绿通过后，使用仓库外审批锚 ANCHOR-PROD-20261108 代签本提交审批记录，不冒充 GitHub 原生人工审查。批准范围限于 docs/post-v1.3.1-alignment -> dev/v1.0 提交 796962d50018a2125c056efe1026ca92e36ecace （树 2436db4445c3dc40084f2e835bd6fe1013cfe850）：仅将 v1.3.1 正式发布后的 Tag/Release（id 470797655）/SLSA provenance（76862958）/6 枚公开制品哈希与复核事实同步至 docs/CURRENT_STATE.md、CHANGELOG.md、README.md 与 docs/OPERATIONS.zh-CN.md，不改实现代码、不标 Goal achieved、不改 last_verified_at、不动历史 tag 与制品。"
+}
