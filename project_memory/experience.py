@@ -26,6 +26,8 @@ STATUS_SCHEMA = '1.0'
 STATUS_KIND = 'project_status_report'
 DOCTOR_SCHEMA = '1.0'
 DOCTOR_KIND = 'setup_doctor_report'
+GUIDE_SCHEMA = '1.0'
+GUIDE_KIND = 'command_guide_report'
 CLI_ENTRY_FILES = ('__init__.py', '__main__.py', 'cli.py', 'experience.py')
 
 
@@ -840,4 +842,95 @@ def doctor_markdown(report: dict) -> str:
             lines.extend(['- 只读 MCP 客户端配置（仅 `project_status`、`project_search`、`verification_timing`）：',
                           '```json', json_text(mcp['config_json']).rstrip(), '```'])
     lines.extend(['', report['caveat'], ''])
+    return '\n'.join(lines)
+
+
+def guide_report(repo: Path, tier: str = 'all') -> dict:
+    if tier not in ('all', 'starter', 'team', 'governance'):
+        raise PMError('tier 必须是 all、starter、team 或 governance', code='INVALID_TIER',
+                      next_command='使用 --tier starter 查看 5 分钟轻量上手命令')
+    target = str(repo.resolve())
+    initialized = (repo / '.project-memory/config.json').is_file()
+    entry_doc = None
+    if initialized:
+        try:
+            entry_doc = load_config(repo).get('entry_doc')
+        except PMError:
+            entry_doc = None
+    tiers = [
+        {
+            'id': 'starter',
+            'title': '第 1 层：5 分钟轻量日常（零密钥、个人/小团队推荐起点）',
+            'summary': '只需记住 5–6 条只读/低摩擦命令即可解决多 Agent 失忆、文档过期与交接断层，无需配置信任锚或隔离环境。',
+            'commands': [
+                {'name': 'init', 'example': _cli_command(repo, 'init', '--repo', target, '--install', 'both'), 'purpose': '首次安全初始化（已有文档目录加 --profile overlay --docs-root DIR）'},
+                {'name': 'status', 'example': _cli_command(repo, 'status', '--repo', target), 'purpose': '开工前一屏查看入口新鲜度、阻塞目标与下一步'},
+                {'name': 'doctor', 'example': _cli_command(repo, 'doctor', '--repo', target), 'purpose': '排查环境、Skill 漂移、隔离后端、信任锚与即贴即用只读 MCP 配置'},
+                {'name': 'dashboard', 'example': _cli_command(repo, 'dashboard', '--repo', target, '--serve'), 'purpose': '启动本机只读可视化看板（仅 127.0.0.1），或用 --output 导出离线 HTML'},
+                {'name': 'handoff', 'example': _cli_command(repo, 'handoff', '--repo', target, '--task', 'TASK', '--agent', 'codex', '--run-id', 'run-1', '--completed', '完成项', '--remaining', '剩余项'), 'purpose': '会话结束留下不可变、幂等交接记录'},
+                {'name': 'audit', 'example': _cli_command(repo, 'audit', '--repo', target, '--scope', 'current', '--fail-on', 'high'), 'purpose': '合并前检查当前规范文档一致性与过期状态'},
+                {'name': 'search', 'example': _cli_command(repo, 'search', '--repo', target, '状态'), 'purpose': '零依赖词法检索（支持中英工程词扩展与标识符子词匹配）'},
+                {'name': 'mcp', 'example': _cli_command(repo, 'mcp', '--repo', target), 'purpose': '接入支持只读 stdio MCP 的 Agent 客户端（3 个只读工具）'},
+            ],
+        },
+        {
+            'id': 'team',
+            'title': '第 2 层：多人多 Agent 接力协作',
+            'summary': '适合跨会话、多任务并行推进，用 Goal 判据、Run 断点与 ADR 管理长期上下文。',
+            'commands': [
+                {'name': 'start', 'example': _cli_command(repo, 'start', '--repo', target, '--task-file', 'task.json'), 'purpose': '为任务打包上下文与相关文档/ADR'},
+                {'name': 'goal', 'example': _cli_command(repo, 'goal', 'list', '--repo', target), 'purpose': '管理目标、必达标准、证据登记与受控状态转换'},
+                {'name': 'run', 'example': _cli_command(repo, 'run', 'list', '--repo', target), 'purpose': '登记执行、写检查点（checkpoint）与生成跨会话接手包（resume）'},
+                {'name': 'decision', 'example': _cli_command(repo, 'decision', '--repo', target, '--title', '主题', '--topic', 'topic', '--issue', '1', '--owner', 'team', '--rationale', '理由'), 'purpose': '起草 proposed 状态 ADR（需人工审查接受）'},
+                {'name': 'new-doc', 'example': _cli_command(repo, 'new-doc', '--repo', target, '--id', 'DOC-001', '--title', '标题', '--kind', 'canonical', '--status', 'draft', '--owner', 'team', '--path', 'docs/topic.md'), 'purpose': '生成固定 frontmatter 的规范/证据草稿'},
+                {'name': 'graph', 'example': _cli_command(repo, 'graph', '--repo', target), 'purpose': '重建文档与 Issue/PR 证据关系图'},
+                {'name': 'reconcile', 'example': _cli_command(repo, 'reconcile', '--repo', target, '--format', 'markdown', '--fail-on', 'high'), 'purpose': '跨目标/执行/验证/缺陷/ADR 做只读一致性对账'},
+                {'name': 'timing', 'example': _cli_command(repo, 'timing', 'report', '--repo', target, '--format', 'markdown'), 'purpose': '汇总验证耗时（改动到验证与命令时长 median/p90）'},
+                {'name': 'finish', 'example': _cli_command(repo, 'finish', '--repo', target, '--task', 'TASK'), 'purpose': '生成只读收尾门禁报告（不自动关闭任务）'},
+            ],
+        },
+        {
+            'id': 'governance',
+            'title': '第 3 层：高规范独立验证与密码学门禁（按需启用）',
+            'summary': '需要带 HEAD 的 Git 仓库；隔离执行支持 Windows/WSL2 与 Linux Bubblewrap（macOS 需 --allow-local-untrusted），签名门禁需仓库外不可写公钥锚。',
+            'commands': [
+                {'name': 'test-run', 'example': _cli_command(repo, 'test-run', '--repo', target, '--agent', 'verifier', '--command', 'pytest -q', '--trusted'), 'purpose': '在不可变 Git 快照与隔离环境中运行命令并产出收据'},
+                {'name': 'verify', 'example': _cli_command(repo, 'verify', '--help'), 'purpose': '独立验证者按收据与必达标准覆盖生成待审验证草稿'},
+                {'name': 'verification', 'example': _cli_command(repo, 'verification', 'preflight', '--repo', target, '--role', 'executor'), 'purpose': '三角色预检、审阅摘要、跨工作区移交与覆盖复核签名回传'},
+                {'name': 'receipt', 'example': _cli_command(repo, 'receipt', '--help'), 'purpose': '跨检出工作区导出与导入执行收据包'},
+                {'name': 'execution-attestation', 'example': _cli_command(repo, 'execution-attestation', '--help'), 'purpose': '为隔离执行收据附加仓库外来源签名'},
+                {'name': 'defect', 'example': _cli_command(repo, 'defect', 'list', '--repo', target), 'purpose': '缺陷跟踪（fixed 绑定 SHA，verified 仅由受信任复验升级）'},
+                {'name': 'approval', 'example': _cli_command(repo, 'approval', 'list', '--repo', target), 'purpose': '仓外签名审批请求、附加与验签（配合 CI approval-gate）'},
+                {'name': 'evidence', 'example': _cli_command(repo, 'evidence', '--help'), 'purpose': '为构建产物或证据目录生成与校验签名证据清单'},
+                {'name': 'sync-tooling', 'example': _cli_command(repo, 'sync-tooling', '--repo', target), 'purpose': '预览或同步仓库内离线 tooling 副本（不覆盖 Skill）'},
+            ],
+        },
+    ]
+    selected = tiers if tier == 'all' else [item for item in tiers if item['id'] == tier]
+    return {
+        'schema_version': GUIDE_SCHEMA,
+        'kind': GUIDE_KIND,
+        'version': __version__,
+        'tier': tier,
+        'repo': {'path': target, 'initialized': initialized, 'entry_doc': entry_doc},
+        'tiers': selected,
+        'caveat': 'guide 仅输出只读分层速查，不修改仓库配置或任何文件。',
+    }
+
+
+def guide_markdown(report: dict) -> str:
+    repo_info = report.get('repo') or {}
+    init_state = f'已初始化（entry_doc: `{repo_info.get("entry_doc") or "未配置"}`）' if repo_info.get('initialized') else '尚未初始化（先运行第 1 层的 `init`）'
+    lines = [
+        f'# Project Memory 命令分层指南（v{report.get("version", __version__)}）',
+        '',
+        f'> 当前目标仓库：`{repo_info.get("path", ".")}` · 状态：{init_state}',
+        '',
+    ]
+    for section in report.get('tiers', []):
+        lines.extend([f'## {section["title"]}', '', section['summary'], '', '| 命令 | 用途 | 常用示例 |', '|---|---|---|'])
+        for cmd in section['commands']:
+            lines.append(f'| `{cmd["name"]}` | {_cell(cmd["purpose"])} | `{_cell(cmd["example"])}` |')
+        lines.append('')
+    lines.extend([report.get('caveat', ''), ''])
     return '\n'.join(lines)

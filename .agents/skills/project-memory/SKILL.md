@@ -34,6 +34,8 @@ description: 用于多人、多个 Agent 在同一 GitHub 仓库中协作的项�
 |---|---|---|
 | 安全初始化 | `init` | 只创建缺失文件；已有多种文档布局时用 `--profile overlay` |
 | 一屏状态与自检 | `status` / `doctor` | 只读汇总阻塞、下一步与接入问题；不自动修复 |
+| 本机只读可视化看板 | `dashboard` | 导出单文件 HTML 看板，或启动仅监听回环地址的本机只读 Web 看板 |
+| 分层命令速查 | `guide` | 按 5 分钟轻量日常 / 团队接力 / 高规范治理三层输出只读命令速查 |
 | 理解或接手项目 | `status`，再 `audit --scope current` | 先看阻塞和入口新鲜度，再读 `entry_doc` 与当前有效集合 |
 | 定义目标 | `goal create` | 写清结果、负责人和至少一个必达成功标准；默认 proposed |
 | 查看或评估目标 | `goal show` / `goal evaluate` | 按证据检查标准，不依赖 Issue 是否关闭 |

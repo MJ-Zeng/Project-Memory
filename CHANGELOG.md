@@ -2,6 +2,25 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；版本号从 1.0.0 起表示本试点的首个发布门槛。历史以 Git 提交为准。
 
+## [1.4.0] — 2026-12-06
+
+### 新增
+
+- **零依赖只读可视化看板（`project-memory dashboard`）**：
+  - 支持离线单文件 HTML 导出（`dashboard --repo . --output report.html`）与本机只读实时 Web 看板（`dashboard --repo . --serve [--host 127.0.0.1] [--port 8765] [--no-open]`）及 `--format json` 导出。
+  - 看板零外部 CDN / 字体 / JS 依赖，强制仅允许回环地址（拒绝 `0.0.0.0` 等外部监听，返回 `DASHBOARD_HOST_REJECTED`），所有非 `GET`/`HEAD` 请求返回 `405 READ_ONLY_DASHBOARD`，严格 CSP 响应头与 `<script>` JSON / DOM 防 XSS 转义。
+  - 提供 3×2 KPI 总览卡片、参考工程遥测风格的健康度环形仪表（入口新鲜度、自检通过率、必达判据证据覆盖率）与 20 点阵进度条、近 12 周 Git 提交与记忆事件活跃热力图、5 分区 Tab（总览与行动、目标与执行、验证/缺陷与耗时 SVG 柱状图、可交互 SVG 知识关系图与 ADR/文档筛选及 current 审计表、团队接入与一键复制只读 MCP 配置）、实时全局检索框以及深/浅色主题切换。
+- **降低新人心智负担的命令分层引导（`project-memory guide` 与 `--help` 分层速查）**：
+  - 新增只读 `guide [--tier all|starter|team|governance] [--format markdown|json]`，把 27 个主命令划分为「第 1 层：5 分钟轻量日常（零密钥）」「第 2 层：多人多 Agent 接力协作」「第 3 层：高规范独立验证与密码学门禁」三层并结合当前仓库状态给出可执行命令示例。
+  - 优化 `project-memory --help` 顶层分层速查尾注，降低首次接触时的认知门槛。
+
+### 改进
+
+- **零依赖词法检索质量升级（`project_memory/graph.py`）**：
+  - `terms()` 支持 `snake_case` 与 `camelCase` 标识符子词切分（同时保留原完整 token，纯小写词保持 100% 兼容）。
+  - `lexical_search()` 新增标题（`2.5x`）、路径/ID（`1.6x`）字段加权与精确短语加权，并内置 12 组透明的双语工程词表扩展（如搜 `sandbox` 可召回含“隔离”/`Bubblewrap` 的文档、搜“权限”可召回含 `authentication` 的文档；扩展词权重更低且通过 `expanded_terms` 透明披露，绝不压过精确命中）。
+- **文档收口**：在历史快照 `PROJECT_MEMORY_V03_EVALUATION.md` 顶部补充不改写原正文的归档横幅；在 `README.md`、`docs/CURRENT_STATE.md`、`docs/OPERATIONS.zh-CN.md` 与 Skill 参考/镜像中同步 `dashboard`、`guide`、词法检索升级及 `archive/v0.3-goal-memory` 分支归档事实。
+
 ## [1.3.1] — 2026-12-05（2026-12-06 已发布：Tag `v1.3.1`、GitHub Release 与 6 枚公开制品）
 
 本版于 2026-12-05（UTC）通过 PR #76（head `beeacf7b4b4586e698e064eb59bf5177bd4eaad0`，merge `e3c77441f273bab07ae9539a469f54820d9f49ce`，审批 `APR-d9b3e79bc959`，`approval-gate` run `47541243792`）在 hosted 双平台 CI 矩阵、跨平台打包与审计全绿后并入 `dev/v1.0`；annotated tag `v1.3.1`（对象 `b94f40329139633494cb88e2900a763db8b18bfb`）指向 `e3c77441f273bab07ae9539a469f54820d9f49ce`，触发 release run `47541575702`，GitHub Release id `470797655`（`Latest`）于 `2026-12-06T01:21:15Z` 公开并挂 6 枚资产及 SLSA provenance（attestation `76862958`）；制品哈希、来源证明复核与无凭据匿名下载/端到端实测逐条记在 `docs/CURRENT_STATE.md`。

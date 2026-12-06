@@ -1,3 +1,5 @@
+> **历史归档快照提示**：本文是 **2026-10-25 `v0.3` 阶段** 的原始评估记录，按本项目治理原则原样保留、不改写正文。当前最新能力、架构与发布状态请查阅 [README.md](README.md) 与唯一现状入口 [docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)。
+
 # Project Memory v0.3 评估
 
 日期：2026-10-25

@@ -9,13 +9,65 @@ from .knowledge import iter_docs, load_doc, links, load_config, authority_of, in
 
 ARCHIVED_STATUSES = {'archived', 'superseded', 'historical'}
 
+# Curated bilingual domain synonym groups for transparent, zero-dependency lexical recall.
+SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
+    ('auth', 'authentication', 'permission', 'authorization', '权限', '认证', '授权'),
+    ('verify', 'verification', 'review', '验证', '复核', '校验'),
+    ('defect', 'bug', '缺陷', '故障'),
+    ('handoff', 'handover', 'resume', '交接', '接手', '恢复'),
+    ('audit', 'drift', 'stale', '审计', '漂移', '过期'),
+    ('sandbox', 'isolation', 'bwrap', 'bubblewrap', 'wsl', '隔离', '沙箱'),
+    ('anchor', 'trust', 'signature', 'signing', '信任', '签名'),
+    ('goal', 'criterion', 'criteria', 'milestone', '目标', '标准', '判据'),
+    ('config', 'configuration', 'layout', 'entry', '配置', '入口', '布局'),
+    ('license', 'mit', '许可', '许可证'),
+    ('dashboard', 'visual', '看板', '可视化', '界面'),
+    ('mcp', 'stdio', '只读'),
+)
 
-# Latin words plus CJK overlapping bigrams. This is lexical, NOT model-based semantics.
+_IDENTIFIER_PART_RE = re.compile(r'[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|[0-9]+')
+
+
+# Latin words (with snake_case / camelCase sub-tokens) plus CJK overlapping bigrams.
+# This is deterministic lexical matching, NOT model-based semantics.
 def terms(text: str) -> list[str]:
-    text = text.lower()
-    latin = re.findall(r'[a-z0-9_]+', text)
+    latin: list[str] = []
+    for raw in re.findall(r'[A-Za-z0-9_]+', text):
+        whole = raw.lower()
+        latin.append(whole)
+        if '_' in raw or any('A' <= ch <= 'Z' for ch in raw):
+            for segment in raw.split('_'):
+                if not segment:
+                    continue
+                for part in _IDENTIFIER_PART_RE.findall(segment):
+                    sub = part.lower()
+                    if len(sub) >= 2 and sub != whole:
+                        latin.append(sub)
     cjk_runs = re.findall(r'[\u3400-\u9fff]+', text)
-    return latin + [run[i:i + 2] for run in cjk_runs for i in range(max(1, len(run) - 1))]
+    cjk = [run[i:i + 2] for run in cjk_runs for i in range(max(1, len(run) - 1))]
+    return latin + cjk
+
+
+def _build_synonym_index() -> dict[str, set[str]]:
+    index: dict[str, set[str]] = {}
+    for group in SYNONYM_GROUPS:
+        group_tokens: set[str] = set()
+        for phrase in group:
+            group_tokens.update(terms(phrase))
+        for tok in group_tokens:
+            index.setdefault(tok, set()).update(group_tokens - {tok})
+    return index
+
+
+_SYNONYM_INDEX = _build_synonym_index()
+
+
+def _expand_query_terms(direct: collections.Counter) -> set[str]:
+    expanded: set[str] = set()
+    for term in direct:
+        expanded.update(_SYNONYM_INDEX.get(term, ()))
+    expanded.difference_update(direct)
+    return expanded
 
 
 def issue_snapshots(repo: Path):
@@ -109,34 +161,59 @@ def lexical_search(graph: dict, query: str, top_k: int = 6, include_archived: bo
     q = collections.Counter(terms(query))
     if not q:
         return []
-    docs = [collections.Counter(terms(n['title'] + ' ' + n['text'])) for n in nodes]
-    df = collections.Counter(t for d in docs for t in d)
-    N = max(1, len(docs))
+    synonyms = _expand_query_terms(q)
+    phrase = query.strip().lower()
+    title_docs = [collections.Counter(terms(n.get('title', ''))) for n in nodes]
+    path_docs = [collections.Counter(terms((n.get('path', '') + ' ' + n.get('id', '')))) for n in nodes]
+    body_docs = [collections.Counter(terms(n.get('text', ''))) for n in nodes]
+    all_docs = [t + p + b for t, p, b in zip(title_docs, path_docs, body_docs)]
+    df = collections.Counter(t for d in all_docs for t in d)
+    N = max(1, len(all_docs))
     scored = []
-    for n, tf in zip(nodes, docs):
+    for n, title_tf, path_tf, body_tf, tf in zip(nodes, title_docs, path_docs, body_docs, all_docs):
         score = 0.0
-        matched = []
+        direct_matched = []
+        syn_matched = []
         for term, count in q.items():
             if term in tf:
-                weight = min(3, count) * math.log1p(tf[term]) * (1 + math.log((N + 1) / (df[term] + 1)))
+                idf = 1 + math.log((N + 1) / (df[term] + 1))
+                field_tf = body_tf[term] + 2.5 * title_tf[term] + 1.6 * path_tf[term]
+                weight = min(3, count) * math.log1p(field_tf) * idf
                 score += weight
-                matched.append((term, weight))
+                direct_matched.append((term, weight))
+        for term in sorted(synonyms):
+            if term in tf:
+                idf = 1 + math.log((N + 1) / (df[term] + 1))
+                field_tf = body_tf[term] + 2.0 * title_tf[term] + 1.2 * path_tf[term]
+                weight = 0.3 * math.log1p(field_tf) * idf
+                score += weight
+                syn_matched.append((term, weight))
         if score > 0:
             text = (n['title'] + '\n' + n['text']).replace('\n', ' ')
             lowered = text.lower()
-            matched.sort(key=lambda item: (-item[1], item[0]))
-            matched_terms = [term for term, _ in matched]
+            if len(phrase) >= 3 and phrase in lowered:
+                score *= 1.35
+            direct_matched.sort(key=lambda item: (-item[1], item[0]))
+            syn_matched.sort(key=lambda item: (-item[1], item[0]))
+            matched_terms = [term for term, _ in direct_matched]
+            expanded_hits = [term for term, _ in syn_matched]
+            if not matched_terms:
+                matched_terms = expanded_hits[:4]
             snippets = []
             for term in matched_terms:
                 if any(term in snippet.lower() for snippet in snippets):
                     continue
                 pos = lowered.find(term)
+                if pos < 0:
+                    continue
                 start = max(0, pos - 75)
                 if len(text) > 310:
                     start = min(start, len(text) - 310)
                 snippets.append(text[start:start + 310])
                 if len(snippets) == 3:
                     break
+            if not snippets:
+                snippets.append(text[:310])
             result = {
                 'id': n['id'],
                 'type': n['type'],
@@ -148,6 +225,8 @@ def lexical_search(graph: dict, query: str, top_k: int = 6, include_archived: bo
                 'matched_terms': matched_terms,
                 'excerpt': snippets[0],
             }
+            if expanded_hits:
+                result['expanded_terms'] = expanded_hits[:6]
             if len(snippets) > 1:
                 result['excerpts'] = snippets
             scored.append(result)
