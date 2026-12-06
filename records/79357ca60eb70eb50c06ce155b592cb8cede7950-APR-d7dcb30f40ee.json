@@ -1,0 +1,25 @@
+{
+  "approval_id": "APR-d7dcb30f40ee",
+  "approver": "2427474674@qq.com",
+  "at": "2026-12-06T03:20:28+00:00",
+  "authority": {
+    "algorithm": "rsa-sha256",
+    "anchor_id": "ANCHOR-PROD-20261108",
+    "issuer": "2427474674@qq.com",
+    "signature_b64": "ovlBWx04UXYmHvjH7cVkFxf1DEX30cqnPBmZo9iB/DxVKqNdKChjYkFat/D+K0oPAtS6jhqnrKYrdd2meTailczQOR1S/d+a3E5XHW4UcbJKpGidHS6cgl3fD4CY4DEI9rEOH1DJ4MkWFovd9iYjFrW5qNL5uX/IjxHVo21UljuzcfCmAp2t5oyghHknr4wgNtCgSbx+1CpfAEwnI5jzG7nAE2Q9HCRCgXJmBAcJZEHDgNzkA1O+Upr7/3fYwUej8pCP0mDaw93h33erSyldnvJMobBIrY7a69sYNHZKkIG2MeEiSMSQcQThSVrca9CCmPL4PCVgnZrCj/gdZVab2w==",
+    "signed_payload_sha256": "ee931cd8d68e9a635706436a48916f274203b344d01f90880ea947d61c92fc41",
+    "status": "signed"
+  },
+  "commit_sha": "79357ca60eb70eb50c06ce155b592cb8cede7950",
+  "decision": "approve",
+  "kind": "approval_event",
+  "repository": {
+    "id": "6d372b4c9fc56b2a479d8671044a834e285caedb14aaf49d030beaa33dc9e8f6",
+    "remote": "github.com/MJ-Zeng/Project-Memory"
+  },
+  "schema_version": "1.0",
+  "scope": {
+    "kind": "commit"
+  },
+  "statement": "Approve v1.4.0 PR #78 (commit 79357ca60eb70eb50c06ce155b592cb8cede7950, tree d27444fa19c95eab13f29107e74ccdc5674c3304): read-only local dashboard, upgraded lexical search, tiered command guide, docs and tests synced; 5/5 non-approval hosted CI checks passed."
+}
