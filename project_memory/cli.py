@@ -130,11 +130,13 @@ def parser():
     s = base('doctor', '检查安装、配置、入口文档和仓库内工具副本')
     s.add_argument('--format', choices=['markdown', 'json'], default='markdown', help='输出格式；默认 Markdown，适合人类阅读')
     s.add_argument('--output', type=Path, help='同时写入指定文件；不影响 stdout 输出')
-    s = base('dashboard', '生成单文件只读可视化看板 HTML，或启动仅本机可访问的只读 Web 看板')
+    s = base('dashboard', '生成单文件只读看板 HTML，或启动本机可视化工作台（默认只读，--writable 可交互）')
     s.add_argument('--format', choices=['html', 'json'], default='html', help='导出格式；默认 html 单文件看板')
     s.add_argument('--limit', type=int, default=20, help='时间线、收据与状态列表的最大条数（1–20）')
     s.add_argument('--output', type=Path, help='将离线看板写入指定路径（不与 --serve 同用）')
-    s.add_argument('--serve', action='store_true', help='启动本机只读 Web 看板服务（仅允许回环地址）')
+    s.add_argument('--serve', action='store_true', help='启动本机 Web 看板服务（仅允许回环地址，默认只读）')
+    s.add_argument('--writable', action='store_true',
+                   help='仅配合 --serve：启用本机可交互工作台写入接口（强制回环、Host/Origin 校验与随机令牌保护，不含私钥审批）')
     s.add_argument('--host', default='127.0.0.1', help='--serve 监听地址；仅允许 127.0.0.1 / localhost / ::1')
     s.add_argument('--port', type=int, default=8765, help='--serve 监听端口（0 表示自动分配空闲端口）')
     s.add_argument('--no-open', action='store_true', help='--serve 启动时不自动打开系统浏览器')
@@ -644,13 +646,18 @@ def run(args):
         else:
             emit(report, args.output)
     elif args.command == 'dashboard':
+        if args.writable and not args.serve:
+            raise PMError('--writable 仅能与 --serve 同时使用；离线导出模式始终为只读快照',
+                          code='INVALID_ARGUMENTS',
+                          next_command='启用交互工作台请使用：project-memory dashboard --repo . --serve --writable')
         if args.serve:
             if args.output is not None or args.format != 'html':
-                raise PMError('--serve 实时只读看板模式不能与 --output 或 --format json 同时使用',
+                raise PMError('--serve 实时看板模式不能与 --output 或 --format json 同时使用',
                               code='INVALID_ARGUMENTS',
-                              next_command='实时预览请仅传 --serve；导出离线文件请去掉 --serve 并使用 --output')
+                              next_command='实时预览请仅传 --serve（可选 --writable）；导出离线文件请去掉 --serve 并使用 --output')
             return serve_dashboard(repo, host=args.host, port=args.port,
-                                   open_browser=not args.no_open, limit=args.limit)
+                                   open_browser=not args.no_open, limit=args.limit,
+                                   writable=args.writable)
         report = dashboard_data(repo, limit=args.limit)
         if args.format == 'json':
             emit(report, args.output)

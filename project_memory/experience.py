@@ -866,7 +866,7 @@ def guide_report(repo: Path, tier: str = 'all') -> dict:
                 {'name': 'init', 'example': _cli_command(repo, 'init', '--repo', target, '--install', 'both'), 'purpose': '首次安全初始化（已有文档目录加 --profile overlay --docs-root DIR）'},
                 {'name': 'status', 'example': _cli_command(repo, 'status', '--repo', target), 'purpose': '开工前一屏查看入口新鲜度、阻塞目标与下一步'},
                 {'name': 'doctor', 'example': _cli_command(repo, 'doctor', '--repo', target), 'purpose': '排查环境、Skill 漂移、隔离后端、信任锚与即贴即用只读 MCP 配置'},
-                {'name': 'dashboard', 'example': _cli_command(repo, 'dashboard', '--repo', target, '--serve'), 'purpose': '启动本机只读可视化看板（仅 127.0.0.1），或用 --output 导出离线 HTML'},
+                {'name': 'dashboard', 'example': _cli_command(repo, 'dashboard', '--repo', target, '--serve'), 'purpose': '启动本机只读看板（加 --writable 解锁受控交互工作台，或用 --output 导出离线 HTML）'},
                 {'name': 'handoff', 'example': _cli_command(repo, 'handoff', '--repo', target, '--task', 'TASK', '--agent', 'codex', '--run-id', 'run-1', '--completed', '完成项', '--remaining', '剩余项'), 'purpose': '会话结束留下不可变、幂等交接记录'},
                 {'name': 'audit', 'example': _cli_command(repo, 'audit', '--repo', target, '--scope', 'current', '--fail-on', 'high'), 'purpose': '合并前检查当前规范文档一致性与过期状态'},
                 {'name': 'search', 'example': _cli_command(repo, 'search', '--repo', target, '状态'), 'purpose': '零依赖词法检索（支持中英工程词扩展与标识符子词匹配）'},
