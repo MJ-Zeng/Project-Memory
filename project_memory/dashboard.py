@@ -22,7 +22,15 @@ from .experience import doctor_report, status_report
 from .graph import build_graph, lexical_search
 from .knowledge import load_config
 from .timing import timing_report
-from .workbench import WORKBENCH_REDLINES, execute_workbench_action, workbench_suggestions
+from .workbench import (
+    AGENT_AUTO_MEMORY_SNIPPET,
+    WORKBENCH_REDLINES,
+    build_context_pack,
+    collect_memory_timeline,
+    execute_workbench_action,
+    list_handoffs,
+    workbench_suggestions,
+)
 
 DASHBOARD_SCHEMA = '1.0'
 DASHBOARD_KIND = 'project_dashboard_report'
@@ -327,6 +335,10 @@ def dashboard_data(repo: Path, *, limit: int = 20) -> dict:
         'activity': _activity_heatmap(repo, days=84),
         'workbench_redlines': list(WORKBENCH_REDLINES),
         'workbench_suggestions': workbench_suggestions(repo),
+        'handoffs': list_handoffs(repo, limit=limit),
+        'memory_timeline': collect_memory_timeline(repo, limit=max(limit, 30)),
+        'context_pack': build_context_pack(repo),
+        'agent_rules_snippet': AGENT_AUTO_MEMORY_SNIPPET.strip(),
         'starter_commands': [
             {'cmd': 'project-memory init --repo . --install both', 'desc': '首次初始化（已有文档改用 --profile overlay）'},
             {'cmd': 'project-memory status --repo .', 'desc': '开工前一屏看入口、目标、缺陷与阻塞'},
@@ -686,6 +698,20 @@ def create_dashboard_server(repo: Path, *, host: str = '127.0.0.1', port: int = 
                 return
             if path == '/api/workbench/suggestions':
                 self._send_json(HTTPStatus.OK, workbench_suggestions(resolved_repo), head_only=head_only)
+                return
+            if path == '/api/context-pack':
+                params = urllib.parse.parse_qs(parsed.query)
+                raw_max = (params.get('max_chars') or ['3600'])[0].strip()
+                try:
+                    max_chars = int(raw_max)
+                    pack = build_context_pack(resolved_repo, max_chars=max_chars)
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {'code': 'INVALID_LIMIT', 'message': 'max_chars 必须是 600–20000 整数'}, head_only=head_only)
+                    return
+                except PMError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, exc.as_dict(), head_only=head_only)
+                    return
+                self._send_json(HTTPStatus.OK, pack, head_only=head_only)
                 return
             if path == '/api/health':
                 self._send_json(
@@ -1416,51 +1442,318 @@ pre.code-block {
   margin-bottom: 14px;
   font-size: 12px;
 }
+/* v1.7.0 Memory-First Workspace */
+body.mode-memory .gov-only {
+  display: none !important;
+}
+body.mode-memory #governance-workspace {
+  display: none !important;
+}
+body.mode-governance #memory-workspace {
+  display: none !important;
+}
+.ui-mode-switch {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+.ui-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 5px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.ui-mode-btn:hover {
+  color: var(--text);
+}
+.ui-mode-btn.active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow);
+}
+.mem-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.mem-init-hero {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 28px 24px;
+  text-align: center;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.mem-relay-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 12px;
+  padding: 18px 20px;
+  box-shadow: var(--shadow);
+}
+.mem-relay-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.mem-relay-title {
+  font-size: 17px;
+  font-weight: 700;
+  margin: 0 0 3px 0;
+}
+.mem-relay-sub {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0;
+}
+.mem-relay-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mem-cta-lg {
+  padding: 9px 16px;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 9px;
+}
+.mem-relay-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.mem-chips {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mem-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text);
+}
+.mem-prompt-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mem-relay-pre {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 360px;
+  overflow: auto;
+}
+.mem-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(330px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+@media (max-width: 960px) {
+  .mem-split { grid-template-columns: 1fr; }
+}
+.mem-side-stack {
+  position: sticky;
+  top: 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.mem-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mem-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 13px 15px;
+  background: var(--surface-alt);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.mem-item-fresh {
+  border-color: var(--ok);
+  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.16);
+}
+.mem-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.mem-item-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+.mem-item-time {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.mem-item-body {
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.55;
+}
+.mem-bullet-list {
+  margin: 4px 0 0 0;
+  padding-left: 16px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.mem-bullet-list li {
+  margin-bottom: 2px;
+}
+.mem-item-foot {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+.mem-capture-field {
+  margin-bottom: 11px;
+}
+.mem-capture-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 4px;
+  color: var(--text);
+}
+.mem-more-opts {
+  margin: 8px 0 12px 0;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  background: var(--surface-alt);
+}
+.mem-more-opts summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+  user-select: none;
+}
+.mem-more-opts[open] summary {
+  margin-bottom: 8px;
+  color: var(--text);
+}
+.mem-feedback {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px solid var(--border);
+}
+.mem-feedback-ok {
+  background: rgba(22, 163, 74, 0.12);
+  border-color: rgba(22, 163, 74, 0.35);
+  color: var(--ok);
+}
+.mem-feedback-err {
+  background: rgba(220, 38, 38, 0.12);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger);
+}
 </style>
 </head>
-<body>
+<body class="mode-memory">
 <header class="topbar">
   <div class="brand">
     <span class="brand-mark">PM</span>
     <h1 id="repo-title">Project Memory</h1>
     <span class="badge badge-info badge-mono" id="version-badge">v0</span>
-    <span class="badge badge-info badge-mono" id="head-badge">HEAD</span>
+    <span class="badge badge-info badge-mono gov-only" id="head-badge">HEAD</span>
     <span class="badge" id="overall-badge">状态</span>
     <span class="badge badge-info" id="mode-badge">只读视图</span>
   </div>
   <div class="meta-row">
-    <span class="mono" id="generated-at" style="color:var(--muted)"></span>
-    <button class="btn btn-primary" id="quick-workbench-btn">工作台操作</button>
-    <button class="btn" id="refresh-btn" style="display:none">立即刷新</button>
+    <div class="ui-mode-switch" id="ui-mode-switcher" role="group" aria-label="视图模式">
+      <button type="button" class="ui-mode-btn active" id="ui-mode-memory">✦ 日常记忆</button>
+      <button type="button" class="ui-mode-btn" id="ui-mode-governance">⚙ 工程治理</button>
+    </div>
+    <span class="mono gov-only" id="generated-at" style="color:var(--muted)"></span>
+    <button class="btn btn-primary gov-only" id="quick-workbench-btn">工作台操作</button>
+    <button class="btn" id="refresh-btn" style="display:none">刷新</button>
     <button class="btn" id="theme-btn">深/浅色</button>
   </div>
 </header>
 
 <main class="container">
   <div class="search-bar">
-    <input id="search-input" class="search-input" type="search" placeholder="搜索文档、ADR、目标、缺陷或概念（支持中英关键词，如 权限 / sandbox / trust_anchors）...">
-    <button id="search-btn" class="btn btn-primary">检索</button>
+    <input id="search-input" class="search-input" type="search" placeholder="搜索项目记忆：上次停在哪、技术决策、交接记录或文档（按 / 快速搜索）...">
+    <button id="search-btn" class="btn btn-primary">搜索</button>
     <button id="clear-search-btn" class="btn">清空</button>
   </div>
   <section id="search-results" class="search-results"></section>
 
-  <section id="kpi-grid" class="kpi-grid"></section>
+  <section id="memory-workspace" class="mem-workspace"></section>
 
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="overview">总览与行动</button>
-    <button class="tab" data-tab="workbench" id="tab-btn-workbench">工作台操作</button>
-    <button class="tab" data-tab="goals">目标与执行</button>
-    <button class="tab" data-tab="verification">验证、缺陷与耗时</button>
-    <button class="tab" data-tab="knowledge">文档审计与知识图谱</button>
-    <button class="tab" data-tab="onboarding">团队接入与 MCP</button>
-  </nav>
+  <div id="governance-workspace">
+    <section id="kpi-grid" class="kpi-grid"></section>
 
-  <section id="panel-overview" class="panel active"></section>
-  <section id="panel-workbench" class="panel"></section>
-  <section id="panel-goals" class="panel"></section>
-  <section id="panel-verification" class="panel"></section>
-  <section id="panel-knowledge" class="panel"></section>
-  <section id="panel-onboarding" class="panel"></section>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="overview">总览与行动</button>
+      <button class="tab" data-tab="workbench" id="tab-btn-workbench">工作台操作</button>
+      <button class="tab" data-tab="goals">目标与执行</button>
+      <button class="tab" data-tab="verification">验证、缺陷与耗时</button>
+      <button class="tab" data-tab="knowledge">文档审计与知识图谱</button>
+      <button class="tab" data-tab="onboarding">团队接入与 MCP</button>
+    </nav>
+
+    <section id="panel-overview" class="panel active"></section>
+    <section id="panel-workbench" class="panel"></section>
+    <section id="panel-goals" class="panel"></section>
+    <section id="panel-verification" class="panel"></section>
+    <section id="panel-knowledge" class="panel"></section>
+    <section id="panel-onboarding" class="panel"></section>
+  </div>
 
   <footer id="footer-caveat" class="footer-caveat"></footer>
 </main>
@@ -1485,6 +1778,41 @@ pre.code-block {
   let wbPrefillNote = '';
   let guideCollapsed = false;
   try { guideCollapsed = window.localStorage && window.localStorage.getItem('pm_guide_collapsed') === '1'; } catch (_) {}
+  let uiMode = 'memory';
+  try {
+    const savedMode = window.localStorage && window.localStorage.getItem('pm_ui_mode');
+    if (savedMode === 'governance' || savedMode === 'memory') uiMode = savedMode;
+  } catch (_) {}
+  let memFilter = 'all';
+  let memRelayExpanded = false;
+  let memCaptureTab = 'handoff';
+  const memDraft = {
+    completed: '',
+    remaining: '',
+    task: '',
+    agent: 'human-workbench',
+    evidence: '',
+    adrTitle: '',
+    adrRationale: '',
+    adrTopic: '',
+    adrOwner: 'team',
+    adrIssue: '1',
+  };
+  let memCaptureBusy = false;
+  let memCaptureFeedback = null;
+  let memFreshPath = '';
+  let memAutoStatus = '';
+
+  function setUiMode(mode) {
+    uiMode = mode === 'governance' ? 'governance' : 'memory';
+    document.body.classList.remove('mode-memory', 'mode-governance');
+    document.body.classList.add('mode-' + uiMode);
+    const mBtn = document.getElementById('ui-mode-memory');
+    const gBtn = document.getElementById('ui-mode-governance');
+    if (mBtn) mBtn.classList.toggle('active', uiMode === 'memory');
+    if (gBtn) gBtn.classList.toggle('active', uiMode === 'governance');
+    try { if (window.localStorage) window.localStorage.setItem('pm_ui_mode', uiMode); } catch (_) {}
+  }
 
   function el(tag, attrs, ...children) {
     const node = document.createElement(tag);
@@ -1756,12 +2084,12 @@ pre.code-block {
     ob.className = 'badge ' + (overall === 'no_blocking_signals' ? 'badge-ok' : 'badge-warn');
     const mb = document.getElementById('mode-badge');
     if (WRITABLE_MODE) {
-      mb.textContent = '可交互工作台 · 已保护';
+      mb.textContent = uiMode === 'memory' ? '可直接保存' : '可交互工作台 · 已保护';
       mb.title = '显式启用 --writable · 本机回环 Host/Origin + 随机令牌保护';
-      mb.className = 'badge badge-warn';
+      mb.className = 'badge badge-ok';
     } else {
-      mb.textContent = LIVE_MODE ? '只读实时看板' : '只读离线快照';
-      mb.title = LIVE_MODE ? '本机回环只读服务（加 --writable 可解锁表单操作）' : '离线只读静态快照';
+      mb.textContent = LIVE_MODE ? '只读模式' : '离线快照';
+      mb.title = LIVE_MODE ? '本机回环只读服务（加 --writable 可解锁表单保存）' : '离线只读静态快照';
       mb.className = 'badge badge-info';
     }
     const wbTab = document.getElementById('tab-btn-workbench');
@@ -1779,6 +2107,7 @@ pre.code-block {
   }
 
   function switchTab(tabName) {
+    if (uiMode !== 'governance') setUiMode('governance');
     activeTab = tabName;
     document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.getAttribute('data-tab') === tabName));
     document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + tabName));
@@ -1801,7 +2130,7 @@ pre.code-block {
   function suggestRunId() {
     const now = new Date();
     const pad = n => String(n).padStart(2, '0');
-    return 'run-' + now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' + pad(now.getHours()) + pad(now.getMinutes());
+    return 'run-' + now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' + pad(now.getHours()) + pad(now.getMinutes()) + pad(now.getSeconds());
   }
 
   function suggestDocId() {
@@ -2996,7 +3325,22 @@ pre.code-block {
       try {
         const resp = await fetch('/api/search?q=' + encodeURIComponent(query) + '&limit=10');
         const payload = await resp.json();
-        renderSearchResults(query, payload.results || [], '实时后端词法检索');
+        const combined = [...(payload.results || [])];
+        const qLow = query.toLowerCase();
+        for (const h of (DATA.handoffs || [])) {
+          const hay = (h.task + ' ' + h.run_id + ' ' + (h.completed || []).join(' ') + ' ' + (h.remaining || []).join(' ')).toLowerCase();
+          if (hay.includes(qLow)) {
+            combined.unshift({
+              id: h.task + '/' + h.run_id,
+              title: '交接记忆 · 任务 #' + h.task,
+              path: h.path,
+              authority: 'canonical',
+              status: h.status,
+              excerpt: ((h.completed || []).concat(h.remaining || [])).join(' · ').slice(0, 240),
+            });
+          }
+        }
+        renderSearchResults(query, combined.slice(0, 12), '实时检索（含交接与文档）');
         return;
       } catch (err) {
         renderSearchResults(query, [], '检索失败');
@@ -3005,6 +3349,19 @@ pre.code-block {
     }
     const q = query.toLowerCase();
     const hits = [];
+    for (const h of (DATA.handoffs || [])) {
+      const hay = (h.task + ' ' + h.run_id + ' ' + (h.completed || []).join(' ') + ' ' + (h.remaining || []).join(' ')).toLowerCase();
+      if (hay.includes(q)) {
+        hits.push({
+          id: h.task + '/' + h.run_id,
+          title: '交接记忆 · 任务 #' + h.task,
+          path: h.path,
+          authority: 'canonical',
+          status: h.status,
+          excerpt: ((h.completed || []).concat(h.remaining || [])).join(' · ').slice(0, 240),
+        });
+      }
+    }
     for (const n of ((DATA.graph && DATA.graph.nodes) || [])) {
       const hay = (n.title + ' ' + n.path + ' ' + n.excerpt).toLowerCase();
       if (hay.includes(q)) hits.push(n);
@@ -3017,8 +3374,545 @@ pre.code-block {
     renderSearchResults(query, hits.slice(0, 12), '离线快照过滤');
   }
 
+  function formatShortTime(ts) {
+    if (!ts) return '';
+    return String(ts).replace('T', ' ').replace(/\+00:00|Z$/, '').slice(0, 16);
+  }
+
+  function slugTopicFromTitle(title) {
+    const ascii = String(title || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 28);
+    if (ascii) return ascii;
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return 'decision-' + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' + pad(now.getHours()) + pad(now.getMinutes());
+  }
+
+  async function callWorkbenchApi(actionId, payload) {
+    const resp = await fetch('/api/actions/' + encodeURIComponent(actionId), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-PM-Write-Token': WRITE_TOKEN || '',
+      },
+      body: JSON.stringify(payload || {}),
+    });
+    const body = await resp.json();
+    if (!resp.ok || !body.ok) {
+      throw new Error(body.message || ('操作失败（HTTP ' + resp.status + '）'));
+    }
+    return body;
+  }
+
+  async function refreshDashboardData() {
+    if (!LIVE_MODE) return;
+    const resp = await fetch('/api/dashboard');
+    if (resp.ok) {
+      DATA = await resp.json();
+    }
+  }
+
+  function renderMemoryWorkspace() {
+    const host = document.getElementById('memory-workspace');
+    if (!host) return;
+    host.textContent = '';
+
+    const repo = DATA.repo || {};
+    const isInit = Boolean(repo.initialized);
+    const pack = DATA.context_pack || {};
+    const counts = pack.counts || {};
+    const sug = DATA.workbench_suggestions || {};
+    const prompts = sug.ai_prompts || [];
+    const timeline = DATA.memory_timeline || [];
+
+    if (!isInit) {
+      const initCmd = 'project-memory init --repo . --install both';
+      const initBtn = WRITABLE_MODE
+        ? el('button', {
+            type: 'button',
+            class: 'btn btn-primary mem-cta-lg',
+            id: 'mem-init-btn',
+            onclick: async () => {
+              initBtn.disabled = true;
+              initBtn.textContent = '正在初始化...';
+              try {
+                await callWorkbenchApi('init', { install: 'both', profile: 'full' });
+                await refreshDashboardData();
+                renderAll();
+              } catch (err) {
+                initBtn.disabled = false;
+                initBtn.textContent = '✨ 一键初始化项目记忆';
+                memCaptureFeedback = { ok: false, text: String(err.message || err) };
+                renderMemoryWorkspace();
+              }
+            },
+          }, '✨ 一键初始化项目记忆')
+        : copyButton(initCmd);
+      host.appendChild(el('div', { class: 'mem-init-hero', id: 'mem-init-hero' },
+        el('h2', { style: 'margin:0;font-size:19px' }, '3 秒给这个项目装上长期记忆'),
+        el('p', { style: 'margin:0;color:var(--muted);max-width:520px;font-size:13px' },
+          '零 API Key、零外部数据库；只新增 .project-memory 目录与 AI Skill，绝不覆盖任何已有文档。'),
+        initBtn,
+        !WRITABLE_MODE ? el('div', { class: 'mono', style: 'font-size:12px;color:var(--muted)' }, initCmd) : null
+      ));
+    }
+
+    const relayMd = pack.markdown || '';
+    const copyRelayBtn = el('button', {
+      type: 'button',
+      class: 'btn btn-primary mem-cta-lg',
+      id: 'mem-copy-relay-btn',
+      onclick: () => {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(relayMd).then(() => {
+            copyRelayBtn.textContent = '✓ 已复制！直接粘贴给新对话 AI';
+            setTimeout(() => { copyRelayBtn.textContent = '📋 一键复制 AI 接力包（约 ' + (pack.approx_tokens || 0) + ' tokens）'; }, 2200);
+          }).catch(() => {});
+        }
+      },
+    }, '📋 一键复制 AI 接力包（约 ' + (pack.approx_tokens || 0) + ' tokens）');
+
+    const previewBtn = el('button', {
+      type: 'button',
+      class: 'btn',
+      id: 'mem-toggle-relay-preview',
+      onclick: () => { memRelayExpanded = !memRelayExpanded; renderMemoryWorkspace(); },
+    }, memRelayExpanded ? '收起预览' : '预览内容');
+
+    const relayCard = el('section', { class: 'mem-relay-card', id: 'mem-relay-card' },
+      el('div', { class: 'mem-relay-top' },
+        el('div', null,
+          el('h2', { class: 'mem-relay-title' }, '换对话 / 换模型不失忆：AI 记忆接力包'),
+          el('p', { class: 'mem-relay-sub' }, '点一次即可打包「项目现状 + 最近交接 + 已生效决策 + 当前 Git 改动」，直接贴给任意 AI 10 秒无缝接续。')
+        ),
+        el('div', { class: 'mem-relay-actions' }, copyRelayBtn, previewBtn)
+      ),
+      el('div', { class: 'mem-relay-meta' },
+        el('div', { class: 'mem-chips' },
+          el('span', { class: 'mem-chip' }, '分支：' + (sug.branch || '无 Git')),
+          el('span', { class: 'mem-chip' }, '本地改动 ' + (counts.changed_files || 0) + ' 项'),
+          el('span', { class: 'mem-chip' }, '纳入最新交接 ' + (counts.handoffs || 0) + ' 条'),
+          el('span', { class: 'mem-chip' }, '关键决策 ' + (counts.adrs || 0) + ' 篇')
+        ),
+        el('div', { class: 'mem-prompt-pills' },
+          el('span', { style: 'font-size:11px;color:var(--muted)' }, '常用 AI 口令：'),
+          ...prompts.map(p => {
+            const shortLabel = p.id === 'start' ? '开工前' : p.id === 'handoff' ? '干完活' : '定方案';
+            const b = el('button', {
+              type: 'button',
+              class: 'btn btn-sm',
+              title: p.prompt,
+              onclick: () => {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                  navigator.clipboard.writeText(p.prompt).then(() => {
+                    b.textContent = '已复制 ✓';
+                    setTimeout(() => { b.textContent = '复制：' + shortLabel; }, 1400);
+                  }).catch(() => {});
+                }
+              },
+            }, '复制：' + shortLabel);
+            return b;
+          })
+        )
+      ),
+      memRelayExpanded ? el('pre', { class: 'mem-relay-pre', id: 'mem-relay-preview' }, relayMd) : null
+    );
+    host.appendChild(relayCard);
+
+    const handoffCount = timeline.filter(i => i.kind === 'handoff').length;
+    const adrCount = timeline.filter(i => i.kind === 'adr').length;
+    const docCount = timeline.filter(i => i.kind === 'doc').length;
+
+    const filterDefs = [
+      { id: 'all', label: '全部 (' + timeline.length + ')' },
+      { id: 'handoff', label: '交接记忆 (' + handoffCount + ')' },
+      { id: 'adr', label: '技术决策 (' + adrCount + ')' },
+      { id: 'doc', label: '核心文档 (' + docCount + ')' },
+    ];
+    const filterBar = el('div', { class: 'filter-row' },
+      ...filterDefs.map(f => el('button', {
+        type: 'button',
+        class: 'pill-btn' + (memFilter === f.id ? ' active' : ''),
+        onclick: () => { memFilter = f.id; renderMemoryWorkspace(); },
+      }, f.label))
+    );
+
+    const visibleItems = timeline.filter(item => memFilter === 'all' || item.kind === memFilter);
+    const feedNodes = [];
+    if (!visibleItems.length) {
+      feedNodes.push(el('div', { class: 'empty' },
+        memFilter === 'handoff'
+          ? '还没有交接记忆——在右侧写一句话，或点「✨ 读取当前 Git 改动帮我写」即可 5 秒留下第一条。'
+          : '当前分类暂无记录。'
+      ));
+    } else {
+      for (const item of visibleItems) {
+        const normItemPath = String(item.path || '').replace(/\\/g, '/');
+        const normFresh = String(memFreshPath || '').replace(/\\/g, '/');
+        const isFresh = Boolean(normFresh && (normItemPath === normFresh || normFresh.endsWith('/' + normItemPath) || (item.id && item.id === normFresh)));
+        const kindLabel = item.kind === 'handoff' ? '交接' : item.kind === 'adr' ? '决策' : (item.is_entry ? '项目入口' : '文档');
+        const kindLevel = item.kind === 'handoff' ? 'ok' : item.kind === 'adr' ? 'info' : (item.is_entry ? 'ok' : 'info');
+        const headLeft = el('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap' },
+          statusBadge(kindLabel, kindLevel),
+          el('span', { class: 'mem-item-title' }, item.kind === 'adr' ? (item.id + ' · ' + item.title) : item.title),
+          item.kind === 'adr' ? statusBadge(item.status, checkLevel(item.status)) : null,
+          isFresh ? statusBadge('刚刚保存', 'ok') : null
+        );
+        const bodyParts = [];
+        if (item.kind === 'handoff') {
+          if (item.completed && item.completed.length) {
+            bodyParts.push(el('div', { style: 'font-size:12px;color:var(--muted);margin-top:2px' }, '已完成：'));
+            bodyParts.push(el('ul', { class: 'mem-bullet-list' }, ...item.completed.map(c => el('li', null, c))));
+          }
+          if (item.remaining && item.remaining.length) {
+            bodyParts.push(el('div', { style: 'font-size:12px;color:var(--muted);margin-top:6px' }, '接下来：'));
+            bodyParts.push(el('ul', { class: 'mem-bullet-list' }, ...item.remaining.map(r => el('li', null, r))));
+          }
+          if (item.blockers && item.blockers.length) {
+            bodyParts.push(el('div', { style: 'font-size:12px;color:var(--warn);margin-top:6px' }, '阻塞：' + item.blockers.join('；')));
+          }
+        } else if (item.summary) {
+          bodyParts.push(el('div', { class: 'mem-item-body' }, item.summary));
+        }
+        const footParts = [];
+        if (item.agent) footParts.push(el('span', null, '记录人：' + item.agent));
+        if (item.evidence && item.evidence.length) footParts.push(el('span', { class: 'mono' }, '关联：' + item.evidence.slice(0, 4).join(', ')));
+        if (item.path) footParts.push(el('span', { class: 'mono' }, item.path));
+        feedNodes.push(el('article', { class: 'mem-item' + (isFresh ? ' mem-item-fresh' : '') },
+          el('div', { class: 'mem-item-head' }, headLeft, el('span', { class: 'mem-item-time' }, formatShortTime(item.timestamp))),
+          ...bodyParts,
+          footParts.length ? el('div', { class: 'mem-item-foot' }, ...footParts) : null
+        ));
+      }
+    }
+
+    const timelineCard = el('div', { class: 'card', id: 'mem-timeline-card', style: 'margin-bottom:0' },
+      el('div', { class: 'card-head' }, el('h2', null, '项目记忆时间线'), filterBar),
+      el('div', { class: 'mem-feed', id: 'mem-timeline-list' }, ...feedNodes)
+    );
+
+    if (!memDraft.task) memDraft.task = sug.suggested_task || 'daily-work';
+    const capSwitch = el('div', { class: 'wb-mode-pills' },
+      el('button', {
+        type: 'button',
+        id: 'mem-cap-handoff',
+        class: 'wb-mode-pill' + (memCaptureTab === 'handoff' ? ' active' : ''),
+        onclick: () => { memCaptureTab = 'handoff'; memCaptureFeedback = null; renderMemoryWorkspace(); },
+      }, '记进度 / 交接'),
+      el('button', {
+        type: 'button',
+        id: 'mem-cap-decision',
+        class: 'wb-mode-pill' + (memCaptureTab === 'decision' ? ' active' : ''),
+        onclick: () => { memCaptureTab = 'decision'; memCaptureFeedback = null; renderMemoryWorkspace(); },
+      }, '记技术决策')
+    );
+
+    const captureFormParts = [];
+    if (memCaptureTab === 'handoff') {
+      const gitFillBtn = el('button', {
+        type: 'button',
+        class: 'btn btn-sm',
+        id: 'mem-git-fill-btn',
+        style: 'width:100%;margin-bottom:10px;background:var(--accent-soft);color:var(--accent);border-color:var(--accent)',
+        onclick: async () => {
+          gitFillBtn.disabled = true;
+          gitFillBtn.textContent = '正在读取本地 Git 改动...';
+          let freshSug = sug;
+          if (LIVE_MODE) {
+            try {
+              const r = await fetch('/api/workbench/suggestions');
+              if (r.ok) {
+                freshSug = await r.json();
+                DATA.workbench_suggestions = freshSug;
+              }
+            } catch (_) {}
+          }
+          const ho = freshSug.suggested_handoff || {};
+          memDraft.task = ho.task || freshSug.suggested_task || 'daily-work';
+          memDraft.completed = (ho.completed || []).join('\n');
+          memDraft.remaining = (ho.remaining || []).join('\n');
+          memDraft.evidence = (ho.evidence || []).join('\n');
+          memCaptureFeedback = {
+            ok: true,
+            text: freshSug.source === 'local_git'
+              ? ('已从分支 ' + (freshSug.branch || 'HEAD') + ' 自动预填草稿，确认后直接保存即可。')
+              : '未检测到 Git 改动，已填充默认交接模板。',
+          };
+          renderMemoryWorkspace();
+        },
+      }, '✨ 读取当前 Git 改动帮我写');
+
+      const compInput = el('textarea', {
+        id: 'mem-handoff-completed',
+        class: 'wb-textarea',
+        rows: '4',
+        placeholder: '这次完成了什么 / 做到哪了？（每行一条）',
+      });
+      compInput.value = memDraft.completed;
+      compInput.addEventListener('input', () => { memDraft.completed = compInput.value; });
+
+      const remInput = el('textarea', {
+        id: 'mem-handoff-remaining',
+        class: 'wb-textarea',
+        rows: '2',
+        placeholder: '接下来还要做什么？（可选，每行一条）',
+      });
+      remInput.value = memDraft.remaining;
+      remInput.addEventListener('input', () => { memDraft.remaining = remInput.value; });
+
+      const taskInput = el('input', { class: 'wb-input', type: 'text', id: 'mem-handoff-task', placeholder: 'daily-work' });
+      taskInput.value = memDraft.task;
+      taskInput.addEventListener('input', () => { memDraft.task = taskInput.value; });
+
+      const agentInput = el('input', { class: 'wb-input', type: 'text', id: 'mem-handoff-agent', placeholder: 'human-workbench' });
+      agentInput.value = memDraft.agent;
+      agentInput.addEventListener('input', () => { memDraft.agent = agentInput.value; });
+
+      const saveHandoff = async () => {
+        const comp = (memDraft.completed || '').trim();
+        const rem = (memDraft.remaining || '').trim();
+        if (!comp && !rem) {
+          memCaptureFeedback = { ok: false, text: '请至少写一句「完成了什么」或「接下来做什么」，也可以先点上方 Git 一键预填。' };
+          renderMemoryWorkspace();
+          return;
+        }
+        const taskVal = (memDraft.task || sug.suggested_task || 'daily-work').trim() || 'daily-work';
+        const agentVal = (memDraft.agent || 'human-workbench').trim() || 'human-workbench';
+        const runIdVal = suggestRunId();
+        if (!WRITABLE_MODE) {
+          const cmd = 'project-memory handoff --repo . --task ' + quoteCliArg(taskVal)
+            + ' --agent ' + quoteCliArg(agentVal)
+            + ' --run-id ' + quoteCliArg(runIdVal)
+            + (comp ? ' --completed ' + quoteCliArg(comp.split('\n')[0]) : '')
+            + (rem ? ' --remaining ' + quoteCliArg(rem.split('\n')[0]) : '');
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(cmd).catch(() => {});
+          }
+          memCaptureFeedback = { ok: true, text: '当前为只读模式，已复制等效命令到剪贴板；加 --writable 启动即可直接保存：' + cmd };
+          renderMemoryWorkspace();
+          return;
+        }
+        memCaptureBusy = true;
+        memCaptureFeedback = null;
+        renderMemoryWorkspace();
+        try {
+          const res = await callWorkbenchApi('handoff', {
+            task: taskVal,
+            agent: agentVal,
+            run_id: runIdVal,
+            completed: comp,
+            remaining: rem,
+            evidence: memDraft.evidence || '',
+          });
+          memFreshPath = (res.result && res.result.path) ? String(res.result.path) : (taskVal + '/' + runIdVal);
+          memDraft.completed = '';
+          memDraft.remaining = '';
+          memDraft.evidence = '';
+          memCaptureFeedback = { ok: true, text: '✓ 已保存！已立刻同步到左侧时间线与上方 AI 接力包。' };
+          await refreshDashboardData();
+          memFilter = 'all';
+        } catch (err) {
+          memCaptureFeedback = { ok: false, text: String(err.message || err) };
+        } finally {
+          memCaptureBusy = false;
+          renderAll();
+        }
+      };
+
+      const saveBtn = el('button', {
+        type: 'button',
+        class: 'btn btn-primary mem-cta-lg',
+        id: 'mem-save-btn',
+        style: 'width:100%',
+        disabled: memCaptureBusy ? 'disabled' : null,
+        onclick: saveHandoff,
+      }, memCaptureBusy ? '正在保存...' : (WRITABLE_MODE ? '保存并更新 AI 接力包' : '复制等效交接命令（只读模式）'));
+
+      captureFormParts.push(
+        gitFillBtn,
+        el('div', { class: 'mem-capture-field' },
+          el('label', { class: 'mem-capture-label', for: 'mem-handoff-completed' }, '这次完成了什么 / 当前进展 *'),
+          compInput
+        ),
+        el('div', { class: 'mem-capture-field' },
+          el('label', { class: 'mem-capture-label', for: 'mem-handoff-remaining' }, '接下来还要做什么（可选）'),
+          remInput
+        ),
+        el('details', { class: 'mem-more-opts', id: 'mem-handoff-more' },
+          el('summary', null, '更多选项（已自动识别任务 #' + (memDraft.task || 'daily-work') + '）'),
+          el('div', { class: 'mem-capture-field' }, el('label', { class: 'mem-capture-label' }, '任务编号 / 标签'), taskInput),
+          el('div', { class: 'mem-capture-field', style: 'margin-bottom:0' }, el('label', { class: 'mem-capture-label' }, '记录者名称'), agentInput)
+        ),
+        saveBtn
+      );
+    } else {
+      const titleInput = el('input', {
+        id: 'mem-adr-title',
+        class: 'wb-input',
+        type: 'text',
+        placeholder: '例如：使用本地 SQLite 做检索缓存',
+      });
+      titleInput.value = memDraft.adrTitle;
+      titleInput.addEventListener('input', () => { memDraft.adrTitle = titleInput.value; });
+
+      const ratInput = el('textarea', {
+        id: 'mem-adr-rationale',
+        class: 'wb-textarea',
+        rows: '4',
+        placeholder: '为什么这么选？放弃了哪些备选方案？',
+      });
+      ratInput.value = memDraft.adrRationale;
+      ratInput.addEventListener('input', () => { memDraft.adrRationale = ratInput.value; });
+
+      const topicInput = el('input', { class: 'wb-input', type: 'text', placeholder: '留空自动生成英文短名' });
+      topicInput.value = memDraft.adrTopic;
+      topicInput.addEventListener('input', () => { memDraft.adrTopic = topicInput.value; });
+
+      const ownerInput = el('input', { class: 'wb-input', type: 'text', placeholder: 'team' });
+      ownerInput.value = memDraft.adrOwner;
+      ownerInput.addEventListener('input', () => { memDraft.adrOwner = ownerInput.value; });
+
+      const saveAdr = async () => {
+        const title = (memDraft.adrTitle || '').trim();
+        const rationale = (memDraft.adrRationale || '').trim();
+        if (!title || !rationale) {
+          memCaptureFeedback = { ok: false, text: '请填写「方案标题」与「选择理由」。' };
+          renderMemoryWorkspace();
+          return;
+        }
+        const topic = (memDraft.adrTopic || '').trim() || slugTopicFromTitle(title);
+        const owner = (memDraft.adrOwner || 'team').trim() || 'team';
+        const issue = (memDraft.adrIssue || '1').trim() || '1';
+        if (!WRITABLE_MODE) {
+          const cmd = 'project-memory decision --repo . --title ' + quoteCliArg(title)
+            + ' --topic ' + quoteCliArg(topic) + ' --issue ' + quoteCliArg(issue)
+            + ' --owner ' + quoteCliArg(owner) + ' --rationale ' + quoteCliArg(rationale);
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(cmd).catch(() => {});
+          }
+          memCaptureFeedback = { ok: true, text: '当前为只读模式，已复制等效命令到剪贴板：' + cmd };
+          renderMemoryWorkspace();
+          return;
+        }
+        memCaptureBusy = true;
+        memCaptureFeedback = null;
+        renderMemoryWorkspace();
+        try {
+          const res = await callWorkbenchApi('decision', { title, topic, issue, owner, rationale });
+          memFreshPath = (res.result && res.result.path) ? String(res.result.path) : '';
+          memDraft.adrTitle = '';
+          memDraft.adrRationale = '';
+          memDraft.adrTopic = '';
+          memCaptureFeedback = { ok: true, text: '✓ 已生成技术决策草案（proposed ADR）并同步到左侧时间线！' };
+          await refreshDashboardData();
+          memFilter = 'all';
+        } catch (err) {
+          memCaptureFeedback = { ok: false, text: String(err.message || err) };
+        } finally {
+          memCaptureBusy = false;
+          renderAll();
+        }
+      };
+
+      captureFormParts.push(
+        el('div', { class: 'mem-capture-field' },
+          el('label', { class: 'mem-capture-label', for: 'mem-adr-title' }, '定下了什么技术方案？ *'),
+          titleInput
+        ),
+        el('div', { class: 'mem-capture-field' },
+          el('label', { class: 'mem-capture-label', for: 'mem-adr-rationale' }, '为什么这么选？ *'),
+          ratInput
+        ),
+        el('details', { class: 'mem-more-opts' },
+          el('summary', null, '更多选项（自动生成文件名与负责人）'),
+          el('div', { class: 'mem-capture-field' }, el('label', { class: 'mem-capture-label' }, '文件主题英文名（可选）'), topicInput),
+          el('div', { class: 'mem-capture-field', style: 'margin-bottom:0' }, el('label', { class: 'mem-capture-label' }, '负责人'), ownerInput)
+        ),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-primary mem-cta-lg',
+          id: 'mem-save-adr-btn',
+          style: 'width:100%',
+          disabled: memCaptureBusy ? 'disabled' : null,
+          onclick: saveAdr,
+        }, memCaptureBusy ? '正在保存...' : (WRITABLE_MODE ? '保存决策草稿（ADR）' : '复制决策命令（只读模式）'))
+      );
+    }
+
+    if (memCaptureFeedback) {
+      captureFormParts.push(el('div', {
+        id: 'mem-capture-feedback',
+        class: 'mem-feedback ' + (memCaptureFeedback.ok ? 'mem-feedback-ok' : 'mem-feedback-err'),
+      }, memCaptureFeedback.text));
+    }
+
+    const captureCard = el('div', { class: 'card', id: 'mem-capture-card', style: 'margin-bottom:0' },
+      el('div', { class: 'card-head' }, el('h2', null, '随手记一条'), capSwitch),
+      ...captureFormParts
+    );
+
+    const agentsGuide = ((DATA.doctor && DATA.doctor.onboarding && DATA.doctor.onboarding.agents_guide) || {});
+    const rulesConfigured = Boolean(agentsGuide.mentions_project_memory);
+    const rulesSnippet = DATA.agent_rules_snippet || '';
+    const autoActions = [];
+    if (!rulesConfigured && WRITABLE_MODE) {
+      const injectBtn = el('button', {
+        type: 'button',
+        class: 'btn btn-primary btn-sm',
+        id: 'mem-inject-rules-btn',
+        onclick: async () => {
+          injectBtn.disabled = true;
+          injectBtn.textContent = '写入中...';
+          try {
+            const res = await callWorkbenchApi('inject-agent-rules', { target: 'AGENTS.md' });
+            memAutoStatus = (res.result && res.result.already_configured)
+              ? 'AGENTS.md 中已包含 Project Memory 规则，未重复修改。'
+              : '✓ 已非破坏性追加至 AGENTS.md，以后 AI 会自动读接力包并写交接！';
+            await refreshDashboardData();
+          } catch (err) {
+            memAutoStatus = '写入失败：' + String(err.message || err);
+          } finally {
+            renderAll();
+          }
+        },
+      }, '一键写入 AGENTS.md');
+      autoActions.push(injectBtn);
+    }
+    autoActions.push(copyButton(rulesSnippet));
+    autoActions.push(el('button', {
+      type: 'button',
+      class: 'btn btn-sm',
+      onclick: () => { switchTab('onboarding'); },
+    }, 'MCP 与自检'));
+    autoActions.push(el('button', {
+      type: 'button',
+      class: 'btn btn-sm',
+      onclick: () => { setUiMode('governance'); renderHeader(); },
+    }, '进入工程治理视图 →'));
+
+    const autoCard = el('div', { class: 'card', id: 'mem-auto-card', style: 'margin-bottom:0' },
+      el('div', { class: 'card-head' },
+        el('h2', null, '让 AI 自己记（免手动）'),
+        statusBadge(rulesConfigured ? '已接入指南' : '推荐开启', rulesConfigured ? 'ok' : 'info')
+      ),
+      el('p', { style: 'margin:0 0 10px 0;font-size:12px;color:var(--muted);line-height:1.55' },
+        rulesConfigured
+          ? '本仓库的 ' + (agentsGuide.files || ['AGENTS.md']).join(' / ') + ' 已引用 project-memory；你只需照常跟 AI 对话，它会自动接续和留痕。'
+          : '把 3 条自动记忆规则追加进 AGENTS.md，以后 AI 每次开工自动读接力包、收尾自动写交接，不用你手填。'
+      ),
+      el('div', { class: 'wb-quickbar' }, ...autoActions),
+      memAutoStatus ? el('div', { style: 'margin-top:8px;font-size:12px;color:var(--ok)' }, memAutoStatus) : null
+    );
+
+    host.appendChild(el('div', { class: 'mem-split' },
+      timelineCard,
+      el('aside', { class: 'mem-side-stack' }, captureCard, autoCard)
+    ));
+  }
+
   function renderAll() {
+    setUiMode(uiMode);
     renderHeader();
+    renderMemoryWorkspace();
     renderKpis();
     renderOverview();
     renderWorkbench();
@@ -3027,6 +3921,26 @@ pre.code-block {
     renderKnowledge();
     renderOnboarding();
   }
+
+  document.getElementById('ui-mode-memory').addEventListener('click', () => {
+    setUiMode('memory');
+    renderHeader();
+  });
+  document.getElementById('ui-mode-governance').addEventListener('click', () => {
+    setUiMode('governance');
+    renderHeader();
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+      if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+        e.preventDefault();
+        const si = document.getElementById('search-input');
+        if (si) si.focus();
+      }
+    }
+  });
 
   document.querySelectorAll('.tab').forEach(btn => {
     btn.addEventListener('click', () => {
