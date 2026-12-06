@@ -1,0 +1,25 @@
+{
+  "approval_id": "APR-6560d5334157",
+  "approver": "2427474674@qq.com",
+  "at": "2026-12-06T05:06:09+00:00",
+  "authority": {
+    "algorithm": "rsa-sha256",
+    "anchor_id": "ANCHOR-PROD-20261108",
+    "issuer": "2427474674@qq.com",
+    "signature_b64": "rWiOHQh7C1YaGyBFIwvenJC5sJOHGXAMn70t2QmehlYYGwZ2RQgLKFWMyG8PHvy6N03ygvAYepLtKxRfAbUR66qLH6vCns2aKffPdTZAg159vZPH5EyP9myyskX47rLjnZAaSZJAW10Dh6PXYZDflvP0n3CpPnEGzoDM/UX2Mj9r0I2az9PNKy3EZZUKJbk8kF71B8BG7VZAJsK0/Uq1XGiSVC1C8cG7HNNxiSl4MDjpW2CEuzopf2PcHHUsKxGL1GndRXM9PfqY2LyeLPfY/G8Z5+1zMlPMxc+PUAtHby6vvCc97sdiPF4iuDWiK9RsZrzo0R6eoT9YJEe3SC/UTg==",
+    "signed_payload_sha256": "f556add5cd54d14d41666c88bd0ca656039b5a4a5a74019d20b33c93685eb18b",
+    "status": "signed"
+  },
+  "commit_sha": "821a8e6e63763f2e3ca563f952d9a431130b7d85",
+  "decision": "approve",
+  "kind": "approval_event",
+  "repository": {
+    "id": "6d372b4c9fc56b2a479d8671044a834e285caedb14aaf49d030beaa33dc9e8f6",
+    "remote": "github.com/MJ-Zeng/Project-Memory"
+  },
+  "schema_version": "1.0",
+  "scope": {
+    "kind": "commit"
+  },
+  "statement": "Proxy-signed per owner authorization for v1.5.0 PR #79 (commit 821a8e6e63763f2e3ca563f952d9a431130b7d85, tree 145a73c46b57c8896f6981d1e87e51b5c7095f54): opt-in writable local workbench (--serve --writable) with Host/Origin/Token guards and governance redlines; 5/5 non-approval hosted CI checks passed."
+}
