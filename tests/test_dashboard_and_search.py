@@ -444,6 +444,81 @@ class DashboardAndSearchTest(unittest.TestCase):
             execute_workbench_action(self.repo, 'nonexistent', {})
         self.assertEqual(unk.exception.code, 'UNKNOWN_ACTION')
 
+    def test_workbench_suggestions_git_and_non_git_fallback(self):
+        import shutil
+        from project_memory.workbench import _suggest_task_from_branch, workbench_suggestions
+
+        self.assertEqual(_suggest_task_from_branch('main'), 'daily-work')
+        self.assertEqual(_suggest_task_from_branch('dev/v1.0'), 'daily-work')
+        self.assertEqual(_suggest_task_from_branch('fix/issue-325-auth'), '325')
+        self.assertEqual(_suggest_task_from_branch('feat/auth-refresh'), 'feat-auth-refresh')
+
+        subprocess.run(['git', '-C', str(self.repo), 'checkout', '-b', 'feat/auth-refresh'], check=True, capture_output=True)
+        (self.repo / 'README.md').write_text('# Demo\nupdated line\n', encoding='utf-8')
+        (self.repo / 'notes_draft.txt').write_text('wip\n', encoding='utf-8')
+
+        sug = workbench_suggestions(self.repo)
+        self.assertEqual(sug['kind'], 'workbench_suggestions')
+        self.assertEqual(sug['source'], 'local_git')
+        self.assertEqual(sug['branch'], 'feat/auth-refresh')
+        self.assertTrue(sug['head_sha'])
+        self.assertIn('README.md', sug['changed_files'])
+        self.assertIn('notes_draft.txt', sug['changed_files'])
+        self.assertEqual(sug['suggested_task'], 'feat-auth-refresh')
+        self.assertEqual(sug['suggested_handoff']['task'], 'feat-auth-refresh')
+        self.assertTrue(any('README.md' in line for line in sug['suggested_handoff']['completed']))
+        self.assertTrue(sug['suggested_handoff']['remaining'])
+        self.assertIn('README.md', sug['suggested_handoff']['evidence'])
+        self.assertEqual(len(sug['ai_prompts']), 3)
+        self.assertTrue(all(item.get('prompt') for item in sug['ai_prompts']))
+
+        # Non-Git workspace degrades gracefully without error
+        plain_dir = Path(tempfile.mkdtemp(prefix='pm-plain-ws-'))
+        try:
+            init(plain_dir, install='none')
+            plain_sug = workbench_suggestions(plain_dir)
+            self.assertEqual(plain_sug['source'], 'workspace_default')
+            self.assertIsNone(plain_sug['branch'])
+            self.assertEqual(plain_sug['changed_files'], [])
+            self.assertEqual(plain_sug['suggested_task'], 'daily-work')
+            self.assertEqual(len(plain_sug['ai_prompts']), 3)
+        finally:
+            shutil.rmtree(plain_dir, ignore_errors=True)
+
+    def test_dashboard_v16_onboarding_and_suggestions_endpoint(self):
+        data = dashboard_data(self.repo)
+        self.assertIn('workbench_suggestions', data)
+        html = dashboard_html(data, live=True, writable=True, write_token='tok-test-16')
+        for marker in (
+            'onboarding-3step-card',
+            'wb-mode-simple',
+            'wb-mode-expert',
+            'wb-git-prefill-btn',
+            'wb-advanced-fields',
+            'friendlyStatus',
+            'FRIENDLY_STATUS_MAP',
+        ):
+            self.assertIn(marker, html)
+
+        # Verify GET /api/workbench/suggestions on both read-only and writable servers
+        for writable_flag in (False, True):
+            with self.subTest(writable=writable_flag):
+                server = create_dashboard_server(self.repo, port=0, writable=writable_flag)
+                base = dashboard_url(server, '127.0.0.1').rstrip('/')
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with urllib.request.urlopen(f'{base}/api/workbench/suggestions') as resp:
+                        self.assertEqual(resp.status, 200)
+                        body = json.loads(resp.read().decode('utf-8'))
+                        self.assertEqual(body['kind'], 'workbench_suggestions')
+                        self.assertEqual(body['source'], 'local_git')
+                        self.assertEqual(len(body['ai_prompts']), 3)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=3)
+
 
 if __name__ == '__main__':
     unittest.main()
