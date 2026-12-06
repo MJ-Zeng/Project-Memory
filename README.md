@@ -41,7 +41,7 @@ project-memory audit --repo pm-demo --scope current --fail-on high
 project-memory search --repo pm-demo '项目 状态' --top-k 3
 ```
 
-打开 `pm-demo/docs/CURRENT_STATE.md` 阅读生成的项目入口，也可参考 `.project-memory/templates/AGENTS.snippet.md` 与 `.project-memory/templates/mcp-config.json` 将团队协作约定并入 `AGENTS.md` / `CLAUDE.md` 与 MCP 客户端。用 `project-memory --help` 确认当前 CLI 的命令。支持 `status` 和 `doctor` 的版本可以在 `pm-demo` 目录执行 `project-memory status` 看阻塞与下一步，或执行 `project-memory doctor` 一次查看 Skill 安装一致性、隔离后端、三角色信任锚与可直接粘贴的只读 MCP 配置。接入已有文档的仓库时先确认规范文档目录，再采用 [overlay 接入流程](docs/TUTORIAL.zh-CN.md#22-两种接入命令)。第二个 Agent 可以用任务 ID 获取 [接手包](docs/TUTORIAL.zh-CN.md#63-多个-agent-怎么协作)。
+打开 `pm-demo/docs/CURRENT_STATE.md` 阅读生成的项目入口，也可参考 `.project-memory/templates/AGENTS.snippet.md` 与 `.project-memory/templates/mcp-config.json` 将团队协作约定并入 `AGENTS.md` / `CLAUDE.md` 与 MCP 客户端。首次使用不必背下全部命令，运行 `project-memory guide --tier starter` 可查看**只需 5 分钟上手的轻量核心命令**，执行 `project-memory status` 看阻塞与下一步、`project-memory doctor` 一次查看 Skill 安装一致性、隔离后端、三角色信任锚与可直接粘贴的只读 MCP 配置，或执行 `project-memory dashboard --repo pm-demo --serve` 在本机浏览器打开零依赖只读可视化看板（也可用 `--output report.html` 导出单文件离线报告）。接入已有文档的仓库时先确认规范文档目录，再采用 [overlay 接入流程](docs/TUTORIAL.zh-CN.md#22-两种接入命令)。第二个 Agent 可以用任务 ID 获取 [接手包](docs/TUTORIAL.zh-CN.md#63-多个-agent-怎么协作)。
 
 wheel 安装与 editable 安装都可以，Skill 资源都随产物一起走：
 
@@ -119,15 +119,15 @@ Windows 上 `python3` 可能是 Microsoft Store 的别名桩（exit 49），请�
 
 **2026-12-06 增量**：`v1.3.1` 已正式发布（Tag、Release `470797655`、`Latest` 与 6 枚公开制品及 SLSA 来源证明 `76862958`），取代 `v1.3.0` 成为当前发布基线；本版补齐 MIT `LICENSE` 与双平台 `packaging` 许可证校验、增强 `init` 团队协作模板与 `doctor` 自检/只读 MCP 引导，完整逐条事实见 [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md)。必需检查五个、`strict=true`、`enforce_admins=true` 不变。
 
-## 代码实测能力与适用边界（v1.3.1）
+## 代码实测能力与适用边界（v1.4.0）
 
-下面能力与边界均按 `project_memory/cli.py`（共 25 个主命令）、`execution.py`、`experience.py`、`mcp_server.py` 与 `completion.py` 当前实现及 2026-12-05 实测结果确定：
+下面能力与边界均按 `project_memory/cli.py`（共 27 个主命令）、`dashboard.py`、`graph.py`、`execution.py`、`experience.py`、`mcp_server.py` 与 `completion.py` 当前实现及 2026-12-06 实测结果确定：
 
 ### 1. 环境分级：哪些直接可用，哪些强依赖 Git 与特定系统
 
 | 运行条件 | 实测可用能力 | 明确限制与要求 |
 |---|---|---|
-| **无 Git 目录**（仅需 Python 3.11+，`repo_kind: workspace`） | `init`、`sync-tooling`、`status`、`doctor`、`mcp`、`start --task-file`、`handoff`、`finish`（通用离线模式）、`decision`、`new-doc`、`audit`（含 `verify`/`head`/`migrate`）、`graph`、`search`、`goal`、`run`（`start`/`checkpoint`/`finish`/`resume`/`show`/`list`）、`defect`、`timing report`、`reconcile` | `handoff` 必填 `--completed` 或 `--remaining`；`run checkpoint` 须含至少一项进展/位置字段（不能只传 `--note`）；`goal transition` 到 `approved`/`achieved` 时 `--approved-by` 须为完整域名邮箱（如 `lead@example.com`） |
+| **无 Git 目录**（仅需 Python 3.11+，`repo_kind: workspace`） | `init`、`sync-tooling`、`status`、`doctor`、`dashboard`（静态 HTML 导出与本机只读 Web 看板）、`guide`、`mcp`、`start --task-file`、`handoff`、`finish`（通用离线模式）、`decision`、`new-doc`、`audit`（含 `verify`/`head`/`migrate`）、`graph`、`search`、`goal`、`run`（`start`/`checkpoint`/`finish`/`resume`/`show`/`list`）、`defect`、`timing report`、`reconcile` | `handoff` 必填 `--completed` 或 `--remaining`；`run checkpoint` 须含至少一项进展/位置字段（不能只传 `--note`）；`goal transition` 到 `approved`/`achieved` 时 `--approved-by` 须为完整域名邮箱（如 `lead@example.com`）；`dashboard --serve` 仅允许绑定本机回环地址（`127.0.0.1`/`localhost`/`::1`） |
 | **需要带 `HEAD` 提交的 Git 仓库** | `test-run`（快照执行收据）、`verify`（绑定提交与收据）、`approval`、`evidence`、`receipt`、`execution-attestation`、`verification`（`preflight`/`probe-request`/`review`/`export`/`import`/`request`/`attach`/`export-result`/`import-result`）、`finish --verification` | 缺提交时 `test-run` 报 `GIT_HEAD_REQUIRED`（exit 1）；所有跨检出与签名工作流按 `origin` URL + root commit 计算仓库身份，并把提交精确绑定为 40 位 SHA |
 | **`test-run --trusted` 跨平台隔离后端** | Windows 与 WSL2 默认 `wsl`（WSL2 user/mount/pid/net namespace + `tmpfs`）；Linux 主机（非 WSL2）默认 `linux`（原生 `Bubblewrap` `bwrap` + `--unshare-user/pid/net/ipc/uts` + `--cap-drop ALL`） | **macOS（`darwin`）无受信任隔离后端**：传入 `--trusted` 会 fail-closed 报错拒绝执行，仅可使用 `--allow-local-untrusted`（普通子进程，无 OS 隔离；若后续走签名复核需要人类签名 `execution_exception`）。`--trusted` 不允许 `extra_env`，只使用启动器环境白名单 |
 | **仓库外密码学信任锚与只读 GitHub** | `PROJECT_MEMORY_TRUST_ANCHOR`（复核签名 + 审计 checkpoint）、`PROJECT_MEMORY_EXECUTION_ANCHOR`（可选独立执行来源签名）、`PROJECT_MEMORY_APPROVAL_ANCHOR`（PR 审批 + 证据清单） | 本地文件锚若对当前进程可写或属同用户，**有意 fail-closed 拒绝信任**（单用户主机不能自审自批）；`GITHUB_TOKEN` 仅用于只读查询（`start`/`finish`/`verify --pr`），工具不创建 PR、不写 Issue、不自动合并或部署 |
@@ -396,6 +396,8 @@ Markdown 入口可以链接现有的 reStructuredText 等资料。任务检索�
 | 初始化与工具同步 | `init --repo . --install both`，`sync-tooling [--write]` | 只创建或更新缺失/已跟踪工具 |
 | 人类状态与下一步 | `status [--format markdown\|json] [--limit 5] [--output PATH]` | 否，或写指定报告 |
 | 接入自检与恢复 | `doctor [--format markdown\|json] [--output PATH]` | 否，或写指定报告 |
+| 本机只读可视化看板 | `dashboard [--serve [--host 127.0.0.1] [--port 8765] [--no-open]]` / `dashboard [--format html\|json] [--output PATH]` | 否，或导出指定文件（仅本机回环、纯只读） |
+| 命令分层速查指南 | `guide [--tier all\|starter\|team\|governance] [--format markdown\|json] [--output PATH]` | 否，或写指定报告 |
 | Agent 只读接口 | `--response-profile compact`，`--json-errors`，`mcp --repo .` | 否 |
 | 定义与评估目标 | `goal create/show/list/evaluate/evidence/transition` | 写 `.project-memory/goals/` |
 | 登记执行 | `run start/checkpoint/finish/show/list` | 写 `.project-memory/runs/` 和 handoff |

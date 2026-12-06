@@ -82,6 +82,8 @@ project-memory sync-tooling --repo . --write
 ```bash
 project-memory status --repo . --format markdown
 project-memory doctor --repo . --format json
+project-memory dashboard --repo . --serve --host 127.0.0.1 --port 8765
+project-memory guide --repo . --tier starter
 project-memory --response-profile compact status --repo . --format json
 project-memory --json-errors status --repo /missing
 project-memory mcp --repo .

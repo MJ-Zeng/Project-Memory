@@ -621,7 +621,7 @@ done
 
 ## 已知限制
 
-- 历史 MVP 验收阶段未在在线 GitHub 仓库做过完整人机协作试点；`v1.1.0`–`v1.3.0` 已在 GitHub Actions 上实测双平台 CI（含 `packaging` 与 OpenSSL 门禁）、签名审批门禁（`approval-gate`）与 Release SLSA provenance，且 `1.3.0` 已实测 Windows WSL2 与 Linux Bubblewrap 隔离执行及四步全链路隔离演练；但 **macOS 上 `test-run --trusted` 无对应隔离后端**，且本仓库三角色生产信任锚与真实外部团队完整试点仍待外部落地。
+- 历史 MVP 验收阶段未在在线 GitHub 仓库做过完整人机协作试点；`v1.1.0`–`v1.3.1` 已在 GitHub Actions 上实测双平台 CI（含 `packaging` 与 OpenSSL 门禁）、签名审批门禁（`approval-gate`）与 Release SLSA provenance，且 `1.3.0`+ 已实测 Windows WSL2 与 Linux Bubblewrap 隔离执行及四步全链路隔离演练；但 **macOS 上 `test-run --trusted` 无对应隔离后端**，且本仓库三角色生产信任锚与真实外部团队完整试点仍待外部落地。
 - 没有完成跨模型接续实验。Qoder CN 客户端需要手动切换模型，CLI 不调度模型；真实实验只验证了同一模型的独立会话。
 - 没有把 Skill 安装到全局目录；需要用户确认后才执行。
 - 没有自动模型编排或后台调度器；本地记录写有文件锁，跨机器仍靠乐观检查和人工裁决。

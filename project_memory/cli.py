@@ -13,7 +13,9 @@ from .completion import completion_markdown, finish_verified
 from .execution import run_command
 from .timing import timing_markdown, timing_report
 from .agent_contract import compact_payload
-from .experience import doctor_markdown, doctor_report, status_markdown, status_report
+from .experience import (doctor_markdown, doctor_report, guide_markdown, guide_report,
+                         status_markdown, status_report)
+from .dashboard import dashboard_data, dashboard_html, serve_dashboard
 from .mcp_server import serve as serve_mcp
 from .coordination import (create_goal, goal_list, goal_show, evaluate_goal, add_goal_evidence,
                            add_confirmed_goal_evidence,
@@ -91,8 +93,15 @@ def _leaf(sub, name, desc):
     return s
 
 
+_HELP_EPILOG = '''命令分层速查（首次使用可运行 `project-memory guide --tier starter`）：
+  第 1 层 · 5 分钟轻量日常（零密钥）: init, status, doctor, dashboard, handoff, audit, search, mcp, guide
+  第 2 层 · 多人多 Agent 接力协作   : start, goal, run, decision, new-doc, graph, reconcile, timing, finish
+  第 3 层 · 高规范独立验证与门禁    : test-run, verify, verification, receipt, execution-attestation, defect, approval, evidence, sync-tooling'''
+
+
 def parser():
-    p = _Parser(prog='project-memory', description='面向仓库、多 Agent 共用的项目记忆工具')
+    p = _Parser(prog='project-memory', description='面向仓库、多 Agent 共用的项目记忆工具',
+                epilog=_HELP_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--version', action='version', version=f'project-memory {__version__}',
                    help='显示版本并退出；版本只有一个来源 project_memory.__version__')
     p.add_argument('--response-profile', choices=['full', 'compact'], default='full',
@@ -120,6 +129,18 @@ def parser():
     s.add_argument('--output', type=Path, help='同时写入指定文件；不影响 stdout 输出')
     s = base('doctor', '检查安装、配置、入口文档和仓库内工具副本')
     s.add_argument('--format', choices=['markdown', 'json'], default='markdown', help='输出格式；默认 Markdown，适合人类阅读')
+    s.add_argument('--output', type=Path, help='同时写入指定文件；不影响 stdout 输出')
+    s = base('dashboard', '生成单文件只读可视化看板 HTML，或启动仅本机可访问的只读 Web 看板')
+    s.add_argument('--format', choices=['html', 'json'], default='html', help='导出格式；默认 html 单文件看板')
+    s.add_argument('--limit', type=int, default=20, help='时间线、收据与状态列表的最大条数（1–20）')
+    s.add_argument('--output', type=Path, help='将离线看板写入指定路径（不与 --serve 同用）')
+    s.add_argument('--serve', action='store_true', help='启动本机只读 Web 看板服务（仅允许回环地址）')
+    s.add_argument('--host', default='127.0.0.1', help='--serve 监听地址；仅允许 127.0.0.1 / localhost / ::1')
+    s.add_argument('--port', type=int, default=8765, help='--serve 监听端口（0 表示自动分配空闲端口）')
+    s.add_argument('--no-open', action='store_true', help='--serve 启动时不自动打开系统浏览器')
+    s = base('guide', '按 5 分钟日常 / 团队接力 / 高规范治理三层输出只读命令速查')
+    s.add_argument('--tier', choices=['all', 'starter', 'team', 'governance'], default='all', help='筛选展示层级（默认 all）')
+    s.add_argument('--format', choices=['markdown', 'json'], default='markdown', help='输出格式；默认 Markdown')
     s.add_argument('--output', type=Path, help='同时写入指定文件；不影响 stdout 输出')
     s = base('mcp', '启动只读 MCP stdio 服务：状态、词法检索、验证耗时')
     s = base('start', '生成任务上下文包')
@@ -617,6 +638,35 @@ def run(args):
         report = doctor_report(repo)
         if args.format == 'markdown':
             text = doctor_markdown(report)
+            if args.output:
+                atomic_replace(args.output, text)
+            print(text, end='' if text.endswith('\n') else '\n')
+        else:
+            emit(report, args.output)
+    elif args.command == 'dashboard':
+        if args.serve:
+            if args.output is not None or args.format != 'html':
+                raise PMError('--serve 实时只读看板模式不能与 --output 或 --format json 同时使用',
+                              code='INVALID_ARGUMENTS',
+                              next_command='实时预览请仅传 --serve；导出离线文件请去掉 --serve 并使用 --output')
+            return serve_dashboard(repo, host=args.host, port=args.port,
+                                   open_browser=not args.no_open, limit=args.limit)
+        report = dashboard_data(repo, limit=args.limit)
+        if args.format == 'json':
+            emit(report, args.output)
+        else:
+            html = dashboard_html(report, live=False)
+            if args.output:
+                atomic_replace(args.output, html)
+                emit({'schema_version': '1.0', 'kind': 'dashboard_export_result',
+                      'path': str(args.output.resolve()), 'bytes': len(html.encode('utf-8')),
+                      'read_only': True, 'caveat': report['caveat']})
+            else:
+                print(html, end='' if html.endswith('\n') else '\n')
+    elif args.command == 'guide':
+        report = guide_report(repo, tier=args.tier)
+        if args.format == 'markdown':
+            text = guide_markdown(report)
             if args.output:
                 atomic_replace(args.output, text)
             print(text, end='' if text.endswith('\n') else '\n')
