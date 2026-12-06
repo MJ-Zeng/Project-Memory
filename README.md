@@ -10,37 +10,46 @@
 
 只需 **Git** 和 **Python 3.11+**，3 分钟即可在任意仓库跑通（默认功能无需第三方库、无需 GitHub 凭据、无需个人 API Key）。
 
-### 方式 A：3 分钟开箱即用（下载安装包 + 可视化工作台）
+### 方式 A：30 秒开箱即用（一键安装 + 极简日常记忆工作区）
 
-1. **安装 CLI**：本工具通过 GitHub Release 分发，**不在 PyPI 上**（`pip install project-memory-skill` 会失败）。从 [Releases 页面](https://github.com/MJ-Zeng/Project-Memory/releases/latest) 下载最新的 `.whl` 文件（形如 `project_memory_skill-<版本>-py3-none-any.whl`），执行：
+1. **安装 CLI**（不在 PyPI 上；支持从 [GitHub Releases](https://github.com/MJ-Zeng/Project-Memory/releases/latest) 下载最新 `.whl`，或直接一条命令从 GitHub 标签安装）：
 
    ```bash
+   # 方式 1：下载 Release .whl 离线安装（推荐，附 SLSA 来源证明与 SHA-256 清单）
    python3 -m pip install project_memory_skill-<版本>-py3-none-any.whl
+
+   # 方式 2：一条命令直接安装最新源码包
+   python3 -m pip install "git+https://github.com/MJ-Zeng/Project-Memory.git@v1.6.0"
+
    project-memory --version
    ```
 
-2. **初始化并打开本机工作台**：
+2. **初始化并打开极简「日常记忆」工作区**：
 
    ```bash
    project-memory init --repo . --install both
    project-memory dashboard --repo . --serve --writable
    ```
 
-   浏览器打开后，你会看到顶部的「3 分钟上手引导」和默认开启的**新手极简模式**（只露出交接、记决策、对账、建文档 4 个高频动作，其余字段自动填好并折叠；点「✨ 从当前 Git 改动一键预填草稿」即可用本地分支/改动/最近提交秒填表单；需要完整 11 项工作流时随时切回「完整专家模式」）。如果只想纯只读浏览，去掉 `--writable`；若要分享静态快照，用 `project-memory dashboard --repo . --output report.html`。
+   打开浏览器即进入清爽的 **`✦ 日常记忆`** 主视图（重型 KPI、审计与 6 标签页默认折叠在右上角 **`⚙ 工程治理`** 开关内，不打扰日常）：
+   - **顶部「AI 记忆接力包」**：换对话/换模型时点一下 **`📋 一键复制 AI 接力包`**，自动汇总项目现状 + 最近交接 + 已生效决策 + 当前 Git 改动，粘贴给任何 AI 10 秒无缝续上（也可在终端直接跑 `project-memory relay --repo .`）；
+   - **左侧「项目记忆时间线」**：按时间倒序展示交接记忆、技术决策与核心文档，顶部搜索框按 `/` 秒搜全仓记忆；
+   - **右侧「随手记一条」与「让 AI 自己记」**：点「✨ 读取当前 Git 改动帮我写」一秒生成草稿，保存后立刻高亮出现在左侧时间线并同步更新上方接力包；还可一键将自动记忆约定无损追加进 `AGENTS.md`，以后让 AI 自己自动记。
+   - 若只想纯只读浏览去掉 `--writable`；若要分享离线快照，用 `project-memory dashboard --repo . --output report.html`。
 
-3. **（可选）直接复制下方任一句中文发给你的 AI 助手（Antigravity / Claude Code / Codex 等）**，不必背命令，也无需接入任何个人 API Key：
+3. **（可选）直接复制下方任一句中文发给你的 AI 助手（Antigravity / Claude Code / Codex 等）**，无需接入任何个人 API Key：
 
-   - **开工前接续**：「请先运行 `project-memory status --repo .`，读完 `docs/CURRENT_STATE.md` 和最近一次交接后再动手写代码。」
+   - **开工前接续**：「请先运行 `project-memory relay --repo .` 读取本仓库最新记忆接力包，先总结当前状态与模块边界再动手写代码。」
    - **干完活留痕**：「请把这次改动和遗留事项，用 `project-memory handoff` 记进本仓库。」
    - **定下关键方案**：「请把刚才定下的技术取舍，用 `project-memory decision` 存成一份 ADR 草稿。」
 
 ### 渐进使用路径（按需开启，不必一次学完）
 
-首次上手不需要一次性学会全部 27 个命令，可随时运行 `project-memory guide --tier starter` 按层级查看：
+首次上手不需要一次性学会全部 28 个命令，可随时运行 `project-memory guide --tier starter` 按层级查看：
 
 | 阶段 | 适合谁 | 核心入口 | 说明 |
 |---|---|---|---|
-| **1. 3 分钟个人日常** | 单人 + AI 跨会话防失忆 | `init`、`dashboard --serve --writable`（新手极简模式）、`status`、`handoff`、`decision` | 零密钥、无 Git 目录也可运行，点按钮或让 AI 代执行 |
+| **1. 3 分钟个人日常** | 单人 + AI 跨会话防失忆 | `init`、`relay`、`dashboard --serve --writable`（日常记忆视图）、`handoff`、`decision` | 零密钥、无 Git 目录也可运行，一键复制 AI 接力包或让 AI 自动记 |
 | **2. 多人多 Agent 接力** | 团队协作、防过期文档误导 | `init --profile overlay`、`doctor`、`search`、`audit --scope current`、`run`、`mcp`（只读 3 工具） | `init` 自动生成 `.project-memory/templates/AGENTS.snippet.md` 与 `mcp-config.json` |
 | **3. 高规范工程治理** | 需要独立复验、隔离测试与审批门禁 | `test-run --trusted`、`verify`、`verification`、`approval`、`evidence`、CI `approval-gate` | 需带 `HEAD` 的 Git 仓库与仓库外三角色信任锚 |
 
@@ -119,15 +128,15 @@ Windows Git Bash 把 `python3` 换成实际解释器路径。`python3` 可能是
 
 </details>
 
-## 能力边界与适用场景（v1.6.0）
+## 能力边界与适用场景（v1.7.0）
 
-下面能力与边界均按 `project_memory/cli.py`（共 27 个主命令）、`dashboard.py`、`workbench.py`、`graph.py`、`execution.py`、`experience.py`、`mcp_server.py` 与 `completion.py` 当前实现及 2026-12-06 实测结果确定：
+下面能力与边界均按 `project_memory/cli.py`（共 28 个主命令）、`dashboard.py`、`workbench.py`、`graph.py`、`execution.py`、`experience.py`、`mcp_server.py` 与 `completion.py` 当前实现及 2026-12-06 实测结果确定：
 
 ### 1. 环境分级：哪些直接可用，哪些强依赖 Git 与特定系统
 
 | 运行条件 | 实测可用能力 | 明确限制与要求 |
 |---|---|---|
-| **无 Git 目录**（仅需 Python 3.11+，`repo_kind: workspace`） | `init`、`sync-tooling`、`status`、`doctor`、`dashboard`（静态 HTML 导出、本机只读 Web 看板与 `--serve --writable` 新手极简/专家工作台，无 Git 时预填提示自动安全降级）、`guide`、`mcp`、`start --task-file`、`handoff`、`finish`（通用离线模式）、`decision`、`new-doc`、`audit`（含 `verify`/`head`/`migrate`）、`graph`、`search`、`goal`、`run`（`start`/`checkpoint`/`finish`/`resume`/`show`/`list`）、`defect`、`timing report`、`reconcile` | `handoff` 必填 `--completed` 或 `--remaining`；`run checkpoint` 须含至少一项进展/位置字段（不能只传 `--note`）；`goal transition` 到 `approved`/`achieved` 时 `--approved-by` 须为完整域名邮箱（如 `lead@example.com`）；`dashboard --serve` 仅允许绑定本机回环地址（`127.0.0.1`/`localhost`/`::1`），`--writable` 必须配合 `--serve` 且额外校验 Host/Origin/随机令牌，严禁私钥审批、跳过隔离或直标 `achieved`/`verified` |
+| **无 Git 目录**（仅需 Python 3.11+，`repo_kind: workspace`） | `init`、`sync-tooling`、`status`、`doctor`、`relay`（一键生成换对话/换模型 AI 记忆接力包）、`dashboard`（静态 HTML 导出、本机只读 Web 看板与 `--serve --writable` 日常记忆优先/工程治理双视图工作台，无 Git 时预填提示自动安全降级）、`guide`、`mcp`、`start --task-file`、`handoff`、`finish`（通用离线模式）、`decision`、`new-doc`、`audit`（含 `verify`/`head`/`migrate`）、`graph`、`search`、`goal`、`run`（`start`/`checkpoint`/`finish`/`resume`/`show`/`list`）、`defect`、`timing report`、`reconcile` | `handoff` 必填 `--completed` 或 `--remaining`；`run checkpoint` 须含至少一项进展/位置字段（不能只传 `--note`）；`goal transition` 到 `approved`/`achieved` 时 `--approved-by` 须为完整域名邮箱（如 `lead@example.com`）；`dashboard --serve` 仅允许绑定本机回环地址（`127.0.0.1`/`localhost`/`::1`），`--writable` 必须配合 `--serve` 且额外校验 Host/Origin/随机令牌，严禁私钥审批、跳过隔离或直标 `achieved`/`verified` |
 | **需要带 `HEAD` 提交的 Git 仓库** | `test-run`（快照执行收据）、`verify`（绑定提交与收据）、`approval`、`evidence`、`receipt`、`execution-attestation`、`verification`（`preflight`/`probe-request`/`review`/`export`/`import`/`request`/`attach`/`export-result`/`import-result`）、`finish --verification`；工作台本地 Git 上下文一键自动预填（分支/改动/最近提交） | 缺提交时 `test-run` 报 `GIT_HEAD_REQUIRED`（exit 1）；所有跨检出与签名工作流按 `origin` URL + root commit 计算仓库身份，并把提交精确绑定为 40 位 SHA |
 | **`test-run --trusted` 跨平台隔离后端** | Windows 与 WSL2 默认 `wsl`（WSL2 user/mount/pid/net namespace + `tmpfs`）；Linux 主机（非 WSL2）默认 `linux`（原生 `Bubblewrap` `bwrap` + `--unshare-user/pid/net/ipc/uts` + `--cap-drop ALL`） | **macOS（`darwin`）无受信任隔离后端**：传入 `--trusted` 会 fail-closed 报错拒绝执行，仅可使用 `--allow-local-untrusted`（普通子进程，无 OS 隔离；若后续走签名复核需要人类签名 `execution_exception`）。`--trusted` 不允许 `extra_env`，只使用启动器环境白名单 |
 | **仓库外密码学信任锚与只读 GitHub** | `PROJECT_MEMORY_TRUST_ANCHOR`（复核签名 + 审计 checkpoint）、`PROJECT_MEMORY_EXECUTION_ANCHOR`（可选独立执行来源签名）、`PROJECT_MEMORY_APPROVAL_ANCHOR`（PR 审批 + 证据清单） | 本地文件锚若对当前进程可写或属同用户，**有意 fail-closed 拒绝信任**（单用户主机不能自审自批）；`GITHUB_TOKEN` 仅用于只读查询（`start`/`finish`/`verify --pr`），工具不创建 PR、不写 Issue、不自动合并或部署 |
@@ -158,7 +167,7 @@ Windows Git Bash 把 `python3` 换成实际解释器路径。`python3` 可能是
 以下内容面向团队接入、高规范独立验证、密码学签名审批与仓库维护者；日常轻量使用不必一次通读，用到哪块再展开对应小节。
 
 <details>
-<summary>📋 完整命令速查（27 个主命令）、一屏状态、只读 MCP、审计范围与入口新鲜度</summary>
+<summary>📋 完整命令速查（28 个主命令）、一屏状态、只读 MCP、审计范围与入口新鲜度</summary>
 
 ### 给人看的一屏状态与接入自检
 
@@ -214,7 +223,8 @@ Markdown 入口可以链接现有的 reStructuredText 等资料。任务检索�
 | 初始化与工具同步 | `init --repo . --install both`，`sync-tooling [--write]` | 只创建或更新缺失/已跟踪工具 |
 | 人类状态与下一步 | `status [--format markdown\|json] [--limit 5] [--output PATH]` | 否，或写指定报告 |
 | 接入自检与恢复 | `doctor [--format markdown\|json] [--output PATH]` | 否，或写指定报告 |
-| 本机可视化看板 / 工作台 | `dashboard [--serve [--writable] [--host 127.0.0.1] [--port 8765] [--no-open]]` / `dashboard [--format html\|json] [--output PATH]` | 默认严格只读；传 `--serve --writable` 时启用带 Host/Origin/令牌保护的工作台写入（默认新手极简模式，支持 Git 自动预填），仍禁私钥审批与跳过隔离 |
+| AI 记忆接力包 | `relay [--format markdown\|json] [--max-chars 3600] [--output PATH]` | 否，或写指定文件 |
+| 本机可视化看板 / 工作台 | `dashboard [--serve [--writable] [--host 127.0.0.1] [--port 8765] [--no-open]]` / `dashboard [--format html\|json] [--output PATH]` | 默认严格只读；传 `--serve --writable` 时启用带 Host/Origin/令牌保护的工作台写入（默认极简「日常记忆」视图，右上角可切「工程治理」视图），仍禁私钥审批与跳过隔离 |
 | 命令分层速查指南 | `guide [--tier all\|starter\|team\|governance] [--format markdown\|json] [--output PATH]` | 否，或写指定报告 |
 | Agent 只读接口 | `--response-profile compact`，`--json-errors`，`mcp --repo .` | 否 |
 | 定义与评估目标 | `goal create/show/list/evaluate/evidence/transition` | 写 `.project-memory/goals/` |
@@ -505,7 +515,7 @@ Windows 上 `python3` 可能是 Microsoft Store 的别名桩（exit 49），请�
 
 ### 发布构建与来源证明
 
-`release` 工作流由 `v*` tag 推送或手动 `workflow_dispatch` 触发，产出源码归档、sdist、wheel、`sha256sums.txt` 和 BUILD-INFO.json，向 GitHub 申请 artifact attestation，并把它们一起作为 workflow artifact 上传。它不创建 tag、不发布 Release、不读任何仓库 secret——打 tag、建 Release、挂资产都在工作流之外执行，由所有者本人或经所有者明确授权的 Agent 做（`v1.2.0` 起均属后者）。外部验证一次 run：下载 artifact → `sha256sum -c sha256sums.txt` → 逐个 `gh attestation verify <文件> --repo MJ-Zeng/Project-Memory`；完整命令、失败判读和已知限制见 [OPERATIONS](docs/OPERATIONS.zh-CN.md#发布构建与来源证明)。attestation 只能在 hosted runner 上签发，本地静态测试锁的是工作流形状；最近已发布的 `v1.5.0` 由 tag 推送触发 `release #8`（run `47611774557`），绑定提交 `acdb60c…`，产物已随 Release `471008305` 公开并完成匿名逐字节复核，完整逐条事实与核查日期见 [docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)。
+`release` 工作流由 `v*` tag 推送或手动 `workflow_dispatch` 触发，产出源码归档、sdist、wheel、`sha256sums.txt` 和 BUILD-INFO.json，向 GitHub 申请 artifact attestation，并把它们一起作为 workflow artifact 上传。它不创建 tag、不发布 Release、不读任何仓库 secret——打 tag、建 Release、挂资产都在工作流之外执行，由所有者本人或经所有者明确授权的 Agent 做（`v1.2.0` 起均属后者）。外部验证一次 run：下载 artifact → `sha256sum -c sha256sums.txt` → 逐个 `gh attestation verify <文件> --repo MJ-Zeng/Project-Memory`；完整命令、失败判读和已知限制见 [OPERATIONS](docs/OPERATIONS.zh-CN.md#发布构建与来源证明)。attestation 只能在 hosted runner 上签发，本地静态测试锁的是工作流形状；最近已发布的 `v1.6.0` 由 tag 推送触发 `release #9`（run `47632789752`），绑定提交 `29ba12f…`，产物已随 Release `471127582` 公开并完成匿名逐字节复核，完整逐条事实与核查日期见 [docs/CURRENT_STATE.md](docs/CURRENT_STATE.md)。
 
 ### 分支保护与必需检查（历史快照，核查日期 2026-11-02）
 
@@ -530,7 +540,7 @@ Windows 上 `python3` 可能是 Microsoft Store 的别名桩（exit 49），请�
 
 **2026-12-06（v1.3.1）增量**：`v1.3.1` 已正式发布（Tag、Release `470797655` 与 6 枚公开制品及 SLSA 来源证明 `76862958`）；本版补齐 MIT `LICENSE` 与双平台 `packaging` 许可证校验、增强 `init` 团队协作模板与 `doctor` 自检/只读 MCP 引导。
 
-**2026-12-06（v1.4.0 / v1.5.0 发布与 v1.6.0 体验瘦身）增量**：`v1.4.0`（Release `470875030`、SLSA `76989598`）与 `v1.5.0`（Release `471008305`、SLSA `77007268`）均已正式发布。在此基础上 `v1.6.0` 聚焦 3 分钟新手上手体验：新增零 API Key 的本地 Git 上下文自动预填（`GET /api/workbench/suggestions`）、工作台默认「新手极简模式（4 项高频日常动作）」与高级字段折叠、总览「3 分钟上手引导」与 3 条可复制 AI 协作提示词、中文状态微文案与悬停原始码，并完成 README 首页瘦身重排；全部安全防护与三大不可逾越治理红线保持不变，完整逐条发布事实见 [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md)。
+**2026-12-06（v1.4.0 / v1.5.0 / v1.6.0 发布与 v1.7.0 极简日常记忆重构）增量**：`v1.4.0`（Release `470875030`）、`v1.5.0`（Release `471008305`）与 `v1.6.0`（Release `471127582`、SLSA `77049384`）均已正式发布。在真实用户上手体验反馈基础上，`v1.7.0` 进一步将默认首页彻底做减法并重构为 **`✦ 日常记忆`（Memory-First）** 视图：置顶一键复制「AI 记忆接力包」（同步新增只读命令 `project-memory relay` 与 `GET /api/context-pack`）、左侧统一「项目记忆时间线」（即时呈现最新交接、技术决策与核心文档）、右侧 1 框「随手记一条」+「一键写入 `AGENTS.md` 自动记忆规则（`inject-agent-rules`）」，并将全部重型 KPI、热力图、6 标签页与 11 项专家工作台收纳进右上角 **`⚙ 工程治理`** 切换开关中，零安全边界退让；完整逐条发布事实见 [`docs/CURRENT_STATE.md`](docs/CURRENT_STATE.md)。
 
 </details>
 

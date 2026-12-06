@@ -2,7 +2,23 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构；版本号从 1.0.0 起表示本试点的首个发布门槛。历史以 Git 提交为准。
 
-## [1.6.0] — 2026-12-06
+## [1.7.0] — 2026-12-06
+
+### 新增与产品级重构
+
+- **默认极简「✦ 日常记忆」工作区与「⚙ 工程治理」双视图物理分离（`project_memory/dashboard.py`）**：
+  - 彻底响应“首页信息过载、找不到工作台、写完交接没反馈”的真实使用反馈：默认首屏做大减法，将重型 6 KPI、环形仪表、热力图、6 标签页与 11 项专家工作台整体收进右上角 **`⚙ 工程治理`** 视图开关（偏好持久保存在 `localStorage`），日常默认展示清爽的 **`✦ 日常记忆`** 主界面。
+  - **10 秒核心爽点——「AI 记忆接力包」**：顶部置顶一键复制卡片，点击即可打包「项目入口现状摘要 + 当前 Git 分支/改动/近期提交 + 最近 3 条交接记忆 + 已生效技术决策 + 真实阻塞项 + 3 条 AI 协作约定」（带字符/token 预算估算与展开预览），直接粘贴给任意新会话/新模型即可 10 秒无缝接续；同时附带 3 枚紧凑 AI 口令复制胶囊。
+  - **「项目记忆时间线」与即时正反馈**：左侧按时间倒序汇总所有交接记忆（扫描 `.project-memory/handoffs/**/*.json`）、技术决策（ADR）与核心文档，支持一键按分类筛选；右侧「随手记一条」只需填 1–2 行（支持「✨ 读取当前 Git 改动帮我写」，次要字段自动推导并隐藏），点击保存后新记录立刻高亮出现在左侧时间线顶部并实时刷新上方 AI 接力包。
+  - **「让 AI 自己记（免手动）」**：新增安全、幂等、非破坏性动作 `inject-agent-rules`（仅允许白名单根目录 `AGENTS.md` / `CLAUDE.md`，经 `ensure_inside_repo` + `record_lock` + `atomic_replace` 追加 3 条自动记忆约定，已配置时严格零修改）。
+  - **全局快捷检索增强**：顶部搜索框支持按 `/` 键聚焦，并在文档/ADR 检索之外一并命中本地交接记忆。
+- **新增只读 CLI 命令 `project-memory relay` 与服务端点 `GET /api/context-pack`**：
+  - `project-memory relay --repo . [--format markdown|json] [--max-chars 3600] [--output PATH]` 零 API Key 实时派生可粘贴 Markdown/JSON 接力包；`dashboard_data()` 新增 `handoffs`、`memory_timeline`、`context_pack`、`agent_rules_snippet` 四个只读派生字段。
+- **安全边界不变**：所有 `v1.5.0` 回环/Host/Origin/`Sec-Fetch-Site`/随机 `X-PM-Write-Token` 防护及三大不可逾越治理红线（严禁私钥审批、严禁跳过隔离测试、严禁直标 Goal `achieved` 或 Defect `verified`）100% 保留。
+
+## [1.6.0] — 2026-12-06（2026-12-06 已发布：Tag `v1.6.0`、GitHub Release 与 6 枚公开制品）
+
+本版于 2026-12-06 通过 PR #80（head `9a3479ebe0c226b953d934cf71e80732a4c553e8`，merge `29ba12fcca8ce4eabd587a3e5debee8e2a8ff5cd`，树 `f6cfef2568ca5316062bf02db11c30c97bfe320a`，审批 `APR-27925de27cf6`，`approval-gate` run `47632530423`）在 hosted 6/6 检查全绿后并入 `dev/v1.0`；annotated tag `v1.6.0`（对象 `def1c147e4554b20f8f1d312f86347390eac3842`）指向 `29ba12fcca8ce4eabd587a3e5debee8e2a8ff5cd`，触发 `release #9`（run `47632789752`），GitHub Release id `471127582`（`published_at 2026-12-06T11:27:25Z`）公开并挂 6 枚资产及 SLSA provenance（attestation `77049384`）；制品哈希、来源证明复核与匿名下载端到端实测见 `docs/CURRENT_STATE.md`。
 
 ### 新增与体验升级
 

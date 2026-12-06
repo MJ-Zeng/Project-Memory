@@ -8,22 +8,34 @@ verified).
 """
 from __future__ import annotations
 
+import datetime as dt
+import json
 import re
 import shlex
 import subprocess
 from pathlib import Path
 
 from .bootstrap import init, sync_tooling
-from .common import PMError, git_sha_optional, utc_now
+from .common import (
+    PMError,
+    atomic_replace,
+    ensure_inside_repo,
+    frontmatter,
+    git_sha_optional,
+    record_lock,
+    utc_now,
+)
 from .coordination import (
     checkpoint_run,
     create_goal,
     finish_run,
+    iter_defects,
+    iter_goals,
     reconcile,
     start_run,
     update_defect,
 )
-from .knowledge import create_adr, create_document
+from .knowledge import create_adr, create_document, load_config
 from .workflows import handoff
 
 WORKBENCH_SCHEMA = '1.0'
@@ -47,7 +59,18 @@ SUPPORTED_ACTIONS: tuple[str, ...] = (
     'defect-update',
     'sync-tooling',
     'reconcile',
+    'inject-agent-rules',
 )
+
+AGENT_AUTO_MEMORY_SNIPPET = """<!-- project-memory-rules -->
+## Project Memory 自动记忆约定
+
+本仓库使用 `project-memory` 保持多会话、多模型上下文不丢失：
+
+1. **开工前接续记忆**：动手改代码前，先运行 `project-memory relay --repo .`（或阅读入口文档与最近交接），核对当前现状与已生效决策后再修改。
+2. **定下方案留痕**：做出重要架构或技术取舍时，运行 `project-memory decision --repo . ...` 起草 `proposed` 状态 ADR（保留人工审查决定权）。
+3. **收尾自动交接**：阶段性改动完成后，运行 `project-memory handoff --repo . --task <任务ID> --agent <模型> --run-id <唯一ID> --completed "..." --remaining "..."` 写下交接记录，并执行 `project-memory audit --repo . --scope current --fail-on high` 防止文档漂移。
+"""
 
 WORKBENCH_REDLINES: tuple[dict[str, str], ...] = (
     {
@@ -76,7 +99,7 @@ AI_COLLAB_PROMPTS: tuple[dict[str, str], ...] = (
     {
         'id': 'start',
         'title': '开工前：让 AI 自动接手上下文',
-        'prompt': '请先运行 project-memory status --repo . 并阅读入口文档和最近交接记录，先总结当前状态、阻塞项和我将要修改的模块边界，再开始写代码。',
+        'prompt': '请先运行 project-memory relay --repo . 读取本仓库最新记忆接力包，先总结当前状态、最近交接和我要改的模块边界，再开始写代码。',
     },
     {
         'id': 'handoff',
@@ -185,6 +208,397 @@ def workbench_suggestions(repo: Path) -> dict:
         'ai_prompts': [dict(item) for item in AI_COLLAB_PROMPTS],
         'caveat': '草稿由本地 Git 状态与最近提交自动推导，不调用外部模型或 API Key；落盘前请由人核对内容。',
     }
+
+
+def _iso_from_mtime(path: Path) -> str:
+    try:
+        ts = path.stat().st_mtime
+        return dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc).replace(microsecond=0).isoformat()
+    except OSError:
+        return ''
+
+
+def _clean_list(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    return [str(x).strip() for x in raw if isinstance(x, str) and x.strip()]
+
+
+def list_handoffs(repo: Path, *, limit: int = 20) -> list[dict]:
+    """Read standalone and run-finish handoff JSON records newest-first (strictly read-only)."""
+    repo = repo.expanduser().resolve()
+    handoff_dir = repo / '.project-memory' / 'handoffs'
+    if not handoff_dir.is_dir():
+        return []
+    items: list[dict] = []
+    try:
+        ensure_inside_repo(repo, handoff_dir, '交接记录目录')
+    except PMError:
+        return []
+    for path in sorted(handoff_dir.rglob('*.json')):
+        try:
+            resolved = ensure_inside_repo(repo, path, '交接记录')
+            if not resolved.is_file():
+                continue
+            data = json.loads(resolved.read_text(encoding='utf-8'))
+        except (OSError, UnicodeError, json.JSONDecodeError, PMError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        completed = _clean_list(data.get('completed'))
+        remaining = _clean_list(data.get('remaining'))
+        blockers = _clean_list(data.get('blockers'))
+        evidence = _clean_list(data.get('evidence'))
+        next_actions = _clean_list(data.get('next_actions'))
+        ts = str(data.get('generated_at') or data.get('updated_at') or _iso_from_mtime(resolved)).strip()
+        task = str(data.get('task') or resolved.parent.name or 'daily-work').strip()
+        run_id = str(data.get('run_id') or resolved.stem).strip()
+        items.append({
+            'task': task,
+            'run_id': run_id,
+            'agent': str(data.get('agent') or '').strip(),
+            'status': str(data.get('status') or 'reported_unverified').strip(),
+            'generated_at': ts,
+            'base_sha': str(data.get('base_sha') or '').strip() or None,
+            'head_sha': str(data.get('head_sha') or '').strip() or None,
+            'completed': completed,
+            'remaining': remaining,
+            'blockers': blockers,
+            'evidence': evidence,
+            'next_actions': next_actions,
+            'path': resolved.relative_to(repo).as_posix(),
+        })
+    items.sort(key=lambda r: (r['generated_at'], r['path']), reverse=True)
+    return items[:max(1, limit)]
+
+
+def _extract_doc_summary(body: str, *, max_len: int = 420) -> str:
+    """Extract a clean human-readable summary paragraph from Markdown body."""
+    if not body:
+        return ''
+    # Prefer "## 一句话结论" section if present
+    m = re.search(r'^##\s+一句话结论\s*\n+(.+?)(?:\n\s*\n|\n##\s|\Z)', body, flags=re.M | re.S)
+    chunk = m.group(1) if m else ''
+    if not chunk:
+        paras: list[str] = []
+        buf: list[str] = []
+        in_code = False
+        for line in body.splitlines():
+            s = line.strip()
+            if s.startswith('```'):
+                in_code = not in_code
+                continue
+            if in_code:
+                continue
+            if not s:
+                if buf:
+                    paras.append(' '.join(buf))
+                    buf = []
+                continue
+            if s.startswith('#') or s.startswith('|') or s.startswith('---') or s.startswith('<!--'):
+                if buf:
+                    paras.append(' '.join(buf))
+                    buf = []
+                continue
+            buf.append(s.lstrip('> ').strip())
+        if buf:
+            paras.append(' '.join(buf))
+        chunk = next((p for p in paras if len(p) >= 12), paras[0] if paras else '')
+    cleaned = re.sub(r'\s+', ' ', chunk).strip()
+    if len(cleaned) > max_len:
+        return cleaned[: max_len - 1].rstrip() + '…'
+    return cleaned
+
+
+def _iter_markdown_docs(repo: Path) -> tuple[dict | None, list[dict], list[dict]]:
+    """Return (entry_doc_info, adrs, canonical_docs) safely (strictly read-only)."""
+    try:
+        cfg = load_config(repo)
+    except PMError:
+        return None, [], []
+    entry_rel = str(cfg.get('entry_doc') or '').strip().replace('\\', '/')
+    adr_prefix = str(cfg.get('adr_dir') or 'docs/decisions').strip().replace('\\', '/').rstrip('/') + '/'
+    doc_roots = [str(r).strip().replace('\\', '/') for r in (cfg.get('doc_roots') or ['docs']) if str(r).strip()]
+    adrs: list[dict] = []
+    docs: list[dict] = []
+    entry_info: dict | None = None
+    seen: set[str] = set()
+
+    for root_rel in doc_roots:
+        try:
+            root_path = ensure_inside_repo(repo, repo / root_rel, '规范文档根目录')
+        except PMError:
+            continue
+        if not root_path.is_dir():
+            continue
+        for md in sorted(root_path.rglob('*.md')):
+            try:
+                resolved = ensure_inside_repo(repo, md, '规范文档')
+                if not resolved.is_file():
+                    continue
+                rel = resolved.relative_to(repo).as_posix()
+                if rel in seen:
+                    continue
+                seen.add(rel)
+                text = resolved.read_text(encoding='utf-8')
+            except (OSError, UnicodeError, PMError):
+                continue
+            meta, body = frontmatter(text)
+            if not isinstance(meta, dict):
+                meta = {}
+            status = str(meta.get('status') or 'unclassified').strip()
+            title = str(meta.get('title') or '').strip()
+            if not title:
+                hm = re.search(r'^#\s+(.+)$', body, flags=re.M)
+                title = hm.group(1).strip() if hm else resolved.stem
+            doc_id = str(meta.get('id') or resolved.stem).strip()
+            updated = str(meta.get('updated_at') or meta.get('approved_at') or '').strip()
+            verified_at = str(meta.get('last_verified_at') or '').strip()
+            ts = updated if len(updated) >= 10 else _iso_from_mtime(resolved)
+            if len(ts) == 10:
+                ts = ts + 'T00:00:00+00:00'
+            summary = _extract_doc_summary(body, max_len=360)
+            rec = {
+                'id': doc_id,
+                'title': title,
+                'status': status,
+                'updated_at': updated or ts[:10],
+                'last_verified_at': verified_at or None,
+                'timestamp': ts,
+                'summary': summary,
+                'path': rel,
+                'is_entry': bool(entry_rel and rel == entry_rel),
+            }
+            if rec['is_entry']:
+                entry_info = rec
+            if rel.startswith(adr_prefix) and resolved.name.upper().startswith('ADR-'):
+                adrs.append(rec)
+            elif status not in ('historical', 'archived', 'superseded'):
+                docs.append(rec)
+
+    adrs.sort(key=lambda d: (0 if d['status'] == 'accepted' else 1, d['id']))
+    docs.sort(key=lambda d: (0 if d['is_entry'] else 1, d['timestamp']), reverse=False)
+    docs.sort(key=lambda d: (1 if d['is_entry'] else 0, d['timestamp']), reverse=True)
+    return entry_info, adrs, docs
+
+
+def collect_memory_timeline(repo: Path, *, limit: int = 30) -> list[dict]:
+    """Merge handoffs, ADRs, and active canonical docs into one reverse-chronological memory feed."""
+    repo = repo.expanduser().resolve()
+    handoffs = list_handoffs(repo, limit=limit)
+    _entry, adrs, docs = _iter_markdown_docs(repo)
+
+    events: list[dict] = []
+    for h in handoffs:
+        summary_bits = h['completed'][:2] or h['remaining'][:2] or ['已记录交接快照']
+        events.append({
+            'kind': 'handoff',
+            'id': f'{h["task"]}/{h["run_id"]}',
+            'task': h['task'],
+            'run_id': h['run_id'],
+            'title': f'任务 #{h["task"]} 交接记忆',
+            'status': h['status'],
+            'agent': h['agent'] or 'unknown',
+            'timestamp': h['generated_at'],
+            'summary': ' · '.join(summary_bits)[:280],
+            'completed': h['completed'],
+            'remaining': h['remaining'],
+            'blockers': h['blockers'],
+            'evidence': h['evidence'],
+            'path': h['path'],
+        })
+    for a in adrs:
+        events.append({
+            'kind': 'adr',
+            'id': a['id'],
+            'title': a['title'],
+            'status': a['status'],
+            'timestamp': a['timestamp'],
+            'summary': a['summary'],
+            'path': a['path'],
+        })
+    for d in docs[:12]:
+        events.append({
+            'kind': 'doc',
+            'id': d['id'],
+            'title': d['title'],
+            'status': d['status'],
+            'is_entry': d['is_entry'],
+            'timestamp': d['timestamp'],
+            'summary': d['summary'],
+            'path': d['path'],
+        })
+
+    events.sort(key=lambda item: (item.get('timestamp') or '', 1 if item['kind'] == 'handoff' else 0), reverse=True)
+    return events[:max(1, limit)]
+
+
+def build_context_pack(repo: Path, *, max_chars: int = 3600) -> dict:
+    """Compile a paste-ready, zero-API-key Markdown context relay pack for a new AI session."""
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 600 <= max_chars <= 20000:
+        raise PMError('max_chars 必须是 600 到 20000 之间的整数', code='INVALID_LIMIT',
+                      next_command='把 --max-chars 设为 600 到 20000 之间的整数')
+    repo = repo.expanduser().resolve()
+    initialized = (repo / '.project-memory' / 'config.json').is_file()
+    sug = workbench_suggestions(repo)
+    recent_handoffs = list_handoffs(repo, limit=3)
+    entry_info, adrs, _docs = _iter_markdown_docs(repo)
+
+    accepted_adrs = [a for a in adrs if a['status'] == 'accepted'][:8]
+    if not accepted_adrs:
+        accepted_adrs = adrs[:5]
+
+    blockers: list[str] = []
+    for d in iter_defects(repo):
+        if isinstance(d, dict) and d.get('status') == 'open' and d.get('severity') == 'high':
+            blockers.append(f'高危缺陷 {d.get("defect_id")}：{d.get("summary") or "未说明"}')
+    for g in iter_goals(repo):
+        if isinstance(g, dict) and g.get('status') == 'blocked':
+            blockers.append(f'受阻目标 {g.get("id")}：{g.get("title") or ""}')
+
+    lines: list[str] = [
+        f'# 项目记忆接力包：{repo.name}',
+        '',
+        '> 把本段直接粘贴给新的 AI 对话或模型，即可 10 秒接续项目记忆（零 API Key · 本地仓库事实派生）。',
+        '',
+    ]
+
+    if entry_info:
+        verified_note = f' · 人工核对 {entry_info["last_verified_at"]}' if entry_info.get('last_verified_at') else ''
+        lines.extend([
+            '## 1. 当前项目现状',
+            f'- 入口文档：`{entry_info["path"]}`（更新于 `{entry_info["updated_at"]}`{verified_note}）',
+        ])
+        if entry_info.get('summary'):
+            lines.append(f'- 核心摘要：{entry_info["summary"]}')
+        lines.append('')
+    elif not initialized:
+        lines.extend([
+            '## 1. 当前项目现状',
+            '- 当前仓库尚未初始化 Project Memory；可运行 `project-memory init --repo . --install both` 启用。',
+            '',
+        ])
+
+    lines.append('## 2. 当前工作现场（Git）')
+    if sug.get('source') == 'local_git':
+        head_short = (sug.get('head_sha') or '')[:7] or '无提交'
+        lines.append(f'- 分支：`{sug.get("branch") or "(detached)"}` · 当前提交：`{head_short}`')
+        changed = sug.get('changed_files') or []
+        if changed:
+            preview = '、'.join(f'`{f}`' for f in changed[:10])
+            lines.append(f'- 本地未提交改动（{len(changed)} 个）：{preview}')
+        else:
+            lines.append('- 本地工作树干净（无未提交改动）')
+        commits = sug.get('recent_commits') or []
+        if commits:
+            lines.append('- 最近提交：')
+            for c in commits[:3]:
+                lines.append(f'  - `{c["sha"]}` {c["subject"]}')
+    else:
+        lines.append('- 非 Git 工作区或尚无提交，已自动降级为纯文件模式。')
+    lines.append('')
+
+    lines.append('## 3. 最近交接记忆（最新在前）')
+    if recent_handoffs:
+        for h in recent_handoffs:
+            ts_short = h['generated_at'][:16].replace('T', ' ') if h['generated_at'] else '时间未知'
+            agent_note = f' · `{h["agent"]}`' if h['agent'] else ''
+            lines.append(f'- **[任务 #{h["task"]} · {ts_short}{agent_note}]**')
+            if h['completed']:
+                lines.append(f'  - 已完成：{"；".join(h["completed"][:3])}')
+            if h['remaining']:
+                lines.append(f'  - 接下来：{"；".join(h["remaining"][:3])}')
+            if h['blockers']:
+                lines.append(f'  - 阻塞项：{"；".join(h["blockers"][:2])}')
+    else:
+        lines.append('- 暂无交接记录；本次任务告一段落后可用 `project-memory handoff` 留痕。')
+    lines.append('')
+
+    if accepted_adrs:
+        lines.append('## 4. 已生效/关键技术决策（修改前请勿违背）')
+        for a in accepted_adrs:
+            lines.append(f'- `{a["id"]}` {a["title"]}（`{a["status"]}`）')
+        lines.append('')
+
+    if blockers:
+        lines.append('## 5. 当前阻塞与风险提醒')
+        for b in blockers[:5]:
+            lines.append(f'- {b}')
+        lines.append('')
+
+    lines.extend([
+        '## 给接手 AI 的 3 条协作约定',
+        '1. 先对照上述现状与仓库真实代码再动手，不要凭空猜测或覆盖既有方案。',
+        '2. 涉及架构取舍请遵守已生效决策；如有新决策，用 `project-memory decision` 起草 ADR 供人确认。',
+        '3. 本次工作结束前，请运行 `project-memory handoff --repo . ...` 留下交接记录，方便下一次对话无缝续上。',
+    ])
+
+    markdown = '\n'.join(lines).strip() + '\n'
+    truncated = False
+    if len(markdown) > max_chars:
+        suffix = '\n\n> （已按字数上限裁剪；完整内容请运行 `project-memory relay --repo . --max-chars 8000` 或查看仓库原文件）\n'
+        markdown = markdown[: max(200, max_chars - len(suffix))].rstrip() + suffix
+        truncated = True
+
+    return {
+        'schema_version': WORKBENCH_SCHEMA,
+        'kind': 'context_relay_pack',
+        'generated_at': utc_now(),
+        'repo': {
+            'name': repo.name,
+            'path': str(repo),
+            'initialized': initialized,
+            'branch': sug.get('branch'),
+            'head_sha': sug.get('head_sha'),
+        },
+        'counts': {
+            'handoffs': len(recent_handoffs),
+            'adrs': len(accepted_adrs),
+            'changed_files': len(sug.get('changed_files') or []),
+            'commits': len(sug.get('recent_commits') or []),
+            'blockers': len(blockers),
+        },
+        'char_count': len(markdown),
+        'approx_tokens': (len(markdown) + 3) // 4,
+        'truncated': truncated,
+        'markdown': markdown,
+        'caveat': '接力包由本仓库真实文档、交接记录、决策与 Git 状态派生，供新会话快速接续上下文；不构成审批或验证结论。',
+    }
+
+
+def inject_agent_rules(repo: Path, *, target: str = 'AGENTS.md', dry_run: bool = False) -> dict:
+    """Safely append Project Memory auto-memory rules into AGENTS.md or CLAUDE.md (non-destructive, idempotent)."""
+    allowed_targets = ('AGENTS.md', 'CLAUDE.md')
+    chosen = str(target or 'AGENTS.md').strip()
+    if chosen not in allowed_targets:
+        raise PMError('target 仅允许 AGENTS.md 或 CLAUDE.md', code='INVALID_INPUT',
+                      next_command='请选择 AGENTS.md 或 CLAUDE.md')
+    repo = repo.expanduser().resolve()
+    dest = ensure_inside_repo(repo, repo / chosen, 'Agent 协作规则文件')
+    with record_lock(dest, label='Agent 协作规则文件'):
+        existing = dest.read_text(encoding='utf-8') if dest.is_file() else ''
+        already = ('project-memory-rules' in existing) or ('project-memory' in existing.lower())
+        if already:
+            return {
+                'path': chosen,
+                'written': False,
+                'already_configured': True,
+                'dry_run': bool(dry_run),
+                'snippet': AGENT_AUTO_MEMORY_SNIPPET.strip(),
+            }
+        if existing.strip():
+            new_text = existing.rstrip() + '\n\n' + AGENT_AUTO_MEMORY_SNIPPET.lstrip()
+        else:
+            new_text = AGENT_AUTO_MEMORY_SNIPPET.lstrip()
+        if not dry_run:
+            atomic_replace(dest, new_text)
+        return {
+            'path': chosen,
+            'written': not dry_run,
+            'already_configured': False,
+            'dry_run': bool(dry_run),
+            'snippet': AGENT_AUTO_MEMORY_SNIPPET.strip(),
+        }
 
 
 def _req_str(payload: dict, key: str, label: str) -> str:
@@ -541,6 +955,12 @@ def execute_workbench_action(repo: Path, action: str, payload: dict) -> dict:
         dry_run = not write
         result = sync_tooling(repo, write=write)
         cli_equiv = _cmd(['sync-tooling'], [], booleans=[('--write', write)])
+
+    elif action == 'inject-agent-rules':
+        target = _opt_str(payload, 'target') or 'AGENTS.md'
+        dry_run = _opt_bool(payload, 'dry_run', False)
+        result = inject_agent_rules(repo, target=target, dry_run=dry_run)
+        cli_equiv = f'# 非破坏性追加 Project Memory 自动记忆约定至 {target}'
 
     else:  # reconcile (read-only cross-check)
         dry_run = True

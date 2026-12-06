@@ -519,6 +519,112 @@ class DashboardAndSearchTest(unittest.TestCase):
                     server.server_close()
                     thread.join(timeout=3)
 
+    def test_v17_relay_pack_timeline_and_inject_agent_rules(self):
+        from project_memory.workbench import (
+            build_context_pack,
+            collect_memory_timeline,
+            inject_agent_rules,
+            list_handoffs,
+        )
+
+        init(self.repo, 'agents')
+        subprocess.run(['git', '-C', str(self.repo), 'checkout', '-qb', 'feat/issue-77-memory'], check=True, capture_output=True)
+        (self.repo / 'README.md').write_text('# Demo\nrelay test\n', encoding='utf-8')
+
+        # Write a handoff via workbench action and verify immediate timeline + relay pack inclusion
+        res_ho = execute_workbench_action(self.repo, 'handoff', {
+            'task': '77',
+            'agent': 'human-workbench',
+            'run_id': 'run-v17-1',
+            'completed': '重构为日常记忆优先工作区',
+            'remaining': '补充端到端验证',
+            'evidence': 'README.md',
+        })
+        self.assertTrue(res_ho['ok'])
+
+        handoffs = list_handoffs(self.repo)
+        self.assertEqual(len(handoffs), 1)
+        self.assertEqual(handoffs[0]['task'], '77')
+        self.assertIn('重构为日常记忆优先工作区', handoffs[0]['completed'])
+
+        timeline = collect_memory_timeline(self.repo)
+        self.assertTrue(any(item['kind'] == 'handoff' and item['task'] == '77' for item in timeline))
+        self.assertTrue(any(item['kind'] == 'doc' and item.get('is_entry') for item in timeline))
+
+        # CLI relay markdown + json + max-chars
+        code, md_out, err = self.invoke('relay', '--repo', str(self.repo))
+        self.assertEqual(code, 0, err)
+        self.assertIn('# 项目记忆接力包：', md_out)
+        self.assertIn('重构为日常记忆优先工作区', md_out)
+        self.assertIn('feat/issue-77-memory', md_out)
+
+        code_j, json_out, err_j = self.invoke('relay', '--repo', str(self.repo), '--format', 'json', '--max-chars', '2400')
+        self.assertEqual(code_j, 0, err_j)
+        pack = json.loads(json_out)
+        self.assertEqual(pack['kind'], 'context_relay_pack')
+        self.assertEqual(pack['counts']['handoffs'], 1)
+        self.assertGreater(pack['approx_tokens'], 0)
+
+        with self.assertRaises(PMError) as bad_lim:
+            build_context_pack(self.repo, max_chars=100)
+        self.assertEqual(bad_lim.exception.code, 'INVALID_LIMIT')
+
+        # Safe non-destructive idempotent inject-agent-rules (rejects disallowed target)
+        with self.assertRaises(PMError) as bad_target:
+            inject_agent_rules(self.repo, target='../evil.md')
+        self.assertEqual(bad_target.exception.code, 'INVALID_INPUT')
+
+        (self.repo / 'AGENTS.md').write_text('# Existing Team Rules\n\nKeep code clean.\n', encoding='utf-8')
+        dry = execute_workbench_action(self.repo, 'inject-agent-rules', {'target': 'AGENTS.md', 'dry_run': True})
+        self.assertFalse(dry['result']['written'])
+        self.assertNotIn('project-memory-rules', (self.repo / 'AGENTS.md').read_text(encoding='utf-8'))
+
+        first = execute_workbench_action(self.repo, 'inject-agent-rules', {'target': 'AGENTS.md'})
+        self.assertTrue(first['result']['written'])
+        self.assertFalse(first['result']['already_configured'])
+        agents_text = (self.repo / 'AGENTS.md').read_text(encoding='utf-8')
+        self.assertIn('# Existing Team Rules', agents_text)
+        self.assertIn('project-memory relay --repo .', agents_text)
+
+        second = execute_workbench_action(self.repo, 'inject-agent-rules', {'target': 'AGENTS.md'})
+        self.assertFalse(second['result']['written'])
+        self.assertTrue(second['result']['already_configured'])
+        self.assertEqual((self.repo / 'AGENTS.md').read_text(encoding='utf-8'), agents_text)
+
+        # Dashboard HTML markers & live GET /api/context-pack
+        data = dashboard_data(self.repo)
+        self.assertIn('context_pack', data)
+        self.assertIn('memory_timeline', data)
+        self.assertIn('handoffs', data)
+        html = dashboard_html(data, live=True, writable=True, write_token='tok-v17')
+        for marker in (
+            'ui-mode-memory',
+            'ui-mode-governance',
+            'memory-workspace',
+            'governance-workspace',
+            'mem-relay-card',
+            'mem-copy-relay-btn',
+            'mem-timeline-card',
+            'mem-capture-card',
+            'mem-auto-card',
+        ):
+            self.assertIn(marker, html)
+
+        server = create_dashboard_server(self.repo, port=0, writable=False)
+        base = dashboard_url(server, '127.0.0.1').rstrip('/')
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with urllib.request.urlopen(f'{base}/api/context-pack?max_chars=2400') as resp:
+                self.assertEqual(resp.status, 200)
+                api_pack = json.loads(resp.read().decode('utf-8'))
+                self.assertEqual(api_pack['kind'], 'context_relay_pack')
+                self.assertIn('重构为日常记忆优先工作区', api_pack['markdown'])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
 
 if __name__ == '__main__':
     unittest.main()

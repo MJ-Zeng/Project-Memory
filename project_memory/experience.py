@@ -864,9 +864,10 @@ def guide_report(repo: Path, tier: str = 'all') -> dict:
             'summary': '只需记住 5–6 条只读/低摩擦命令即可解决多 Agent 失忆、文档过期与交接断层，无需配置信任锚或隔离环境。',
             'commands': [
                 {'name': 'init', 'example': _cli_command(repo, 'init', '--repo', target, '--install', 'both'), 'purpose': '首次安全初始化（已有文档目录加 --profile overlay --docs-root DIR）'},
+                {'name': 'relay', 'example': _cli_command(repo, 'relay', '--repo', target), 'purpose': '一键生成换对话/换模型直接喂给下一个 AI 的项目记忆接力包（只读、零 API Key）'},
+                {'name': 'dashboard', 'example': _cli_command(repo, 'dashboard', '--repo', target, '--serve', '--writable'), 'purpose': '启动极简日常记忆工作区（记忆时间线 + 一键 AI 接力包 + 随手记；右上角可切工程治理视图）'},
                 {'name': 'status', 'example': _cli_command(repo, 'status', '--repo', target), 'purpose': '开工前一屏查看入口新鲜度、阻塞目标与下一步'},
                 {'name': 'doctor', 'example': _cli_command(repo, 'doctor', '--repo', target), 'purpose': '排查环境、Skill 漂移、隔离后端、信任锚与即贴即用只读 MCP 配置'},
-                {'name': 'dashboard', 'example': _cli_command(repo, 'dashboard', '--repo', target, '--serve', '--writable'), 'purpose': '启动本机可视化工作台（默认新手极简模式 + 本地 Git 一键预填；去 --writable 为纯只读，--output 导出离线 HTML）'},
                 {'name': 'handoff', 'example': _cli_command(repo, 'handoff', '--repo', target, '--task', 'TASK', '--agent', 'codex', '--run-id', 'run-1', '--completed', '完成项', '--remaining', '剩余项'), 'purpose': '会话结束留下不可变、幂等交接记录'},
                 {'name': 'audit', 'example': _cli_command(repo, 'audit', '--repo', target, '--scope', 'current', '--fail-on', 'high'), 'purpose': '合并前检查当前规范文档一致性与过期状态'},
                 {'name': 'search', 'example': _cli_command(repo, 'search', '--repo', target, '状态'), 'purpose': '零依赖词法检索（支持中英工程词扩展与标识符子词匹配）'},

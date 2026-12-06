@@ -16,6 +16,7 @@ from .agent_contract import compact_payload
 from .experience import (doctor_markdown, doctor_report, guide_markdown, guide_report,
                          status_markdown, status_report)
 from .dashboard import dashboard_data, dashboard_html, serve_dashboard
+from .workbench import build_context_pack
 from .mcp_server import serve as serve_mcp
 from .coordination import (create_goal, goal_list, goal_show, evaluate_goal, add_goal_evidence,
                            add_confirmed_goal_evidence,
@@ -94,8 +95,8 @@ def _leaf(sub, name, desc):
 
 
 _HELP_EPILOG = '''命令分层速查（首次使用可运行 `project-memory guide --tier starter`）：
-  第 1 层 · 5 分钟轻量日常（零密钥）: init, status, doctor, dashboard, handoff, audit, search, mcp, guide
-  第 2 层 · 多人多 Agent 接力协作   : start, goal, run, decision, new-doc, graph, reconcile, timing, finish
+  第 1 层 · 5 分钟轻量日常（零密钥）: init, relay, dashboard, status, handoff, decision, search, doctor, audit, mcp, guide
+  第 2 层 · 多人多 Agent 接力协作   : start, goal, run, new-doc, graph, reconcile, timing, finish
   第 3 层 · 高规范独立验证与门禁    : test-run, verify, verification, receipt, execution-attestation, defect, approval, evidence, sync-tooling'''
 
 
@@ -129,6 +130,10 @@ def parser():
     s.add_argument('--output', type=Path, help='同时写入指定文件；不影响 stdout 输出')
     s = base('doctor', '检查安装、配置、入口文档和仓库内工具副本')
     s.add_argument('--format', choices=['markdown', 'json'], default='markdown', help='输出格式；默认 Markdown，适合人类阅读')
+    s.add_argument('--output', type=Path, help='同时写入指定文件；不影响 stdout 输出')
+    s = base('relay', '一键生成换对话/换模型直接喂给下一个 AI 的项目记忆接力包（只读、零 API Key）')
+    s.add_argument('--format', choices=['markdown', 'json'], default='markdown', help='输出格式；默认可直接粘贴给 AI 的 Markdown')
+    s.add_argument('--max-chars', type=int, default=3600, help='接力包最大字符预算（600–20000，默认 3600）')
     s.add_argument('--output', type=Path, help='同时写入指定文件；不影响 stdout 输出')
     s = base('dashboard', '生成单文件只读看板 HTML，或启动本机可视化工作台（默认只读，--writable 可交互）')
     s.add_argument('--format', choices=['html', 'json'], default='html', help='导出格式；默认 html 单文件看板')
@@ -645,6 +650,15 @@ def run(args):
             print(text, end='' if text.endswith('\n') else '\n')
         else:
             emit(report, args.output)
+    elif args.command == 'relay':
+        pack = build_context_pack(repo, max_chars=args.max_chars)
+        if args.format == 'markdown':
+            text = pack['markdown']
+            if args.output:
+                atomic_replace(args.output, text)
+            print(text, end='' if text.endswith('\n') else '\n')
+        else:
+            emit(pack, args.output)
     elif args.command == 'dashboard':
         if args.writable and not args.serve:
             raise PMError('--writable 仅能与 --serve 同时使用；离线导出模式始终为只读快照',
